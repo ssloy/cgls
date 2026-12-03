@@ -169,27 +169,12 @@ namespace cgls {
         }
 
         CRSMatrix transpose() const {
-            // It is implemented as a counting sort:
-            // it counts the entries in each column of A, takes the running sum to get the row offsets of A^T, then places each entry.
-            // Since rows are visited in increasing order, columns come out already sorted.
-            CRSMatrix T;
-            T.nrows = ncols;
-            T.ncols = nrows;
-            T.offset.assign(ncols + 1, 0);
-            for (int j : col) // count the entries of each column of A, i.e. of each row of T
-                ++T.offset[j + 1];
-            for (int j = 0; j < ncols; ++j)
-                T.offset[j + 1] += T.offset[j];
-            T.col.resize(nnz());
-            T.val.resize(nnz());
-            std::vector<int> next(T.offset.begin(), T.offset.end() - 1); // next free slot in each row of T
+            std::vector<Triplet> triplets;
+            triplets.reserve(nnz());
             for (int i = 0; i < nrows; ++i)
-                for (const auto [j, a] : row(i)) {
-                    T.col[next[j]] = i;
-                    T.val[next[j]] = a;
-                    ++next[j];
-                }
-            return T;
+                for (const auto [j, a] : row(i))
+                    triplets.push_back({j, i, a});
+            return CRSMatrix(ncols, nrows, triplets);
         }
 
         CRSMatrix gram() const {
