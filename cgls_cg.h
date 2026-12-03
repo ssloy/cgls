@@ -101,8 +101,17 @@ namespace cgls {
                 break;
             }
 
-            A.mult(p, Ap);
-            const double pAp = dot(p, Ap);
+            double pAp = 0; // computing pAp during the product (as opposed to calling dot(p, Ap)) is faster on small systems 
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(+:pAp)
+#endif
+            for (int i = 0; i < n; ++i) {
+                double s = 0;
+                for (const auto [j, a] : A.row(i))
+                    s += a * p[j];
+                Ap[i] = s;
+                pAp += p[i] * s;
+            }
             if (!(pAp > 0)) {
                 res.status = CGStatus::breakdown;
                 break;
