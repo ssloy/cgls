@@ -12,7 +12,8 @@ endif()
 include(Catch)
 
 add_executable(cgls_tests
-    test_matrix.cpp)
+    test_matrix.cpp
+    test_cg.cpp)
 target_link_libraries(cgls_tests PRIVATE cgls::cgls Catch2::Catch2WithMain)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(cgls_tests PRIVATE -Wall -Wextra -Wpedantic)

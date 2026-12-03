@@ -108,16 +108,14 @@ namespace cgls {
             assert(static_cast<int>(x.size()) == ncols);
             assert(&x != &y && "mult: x and y must be different vectors");
             y.resize(nrows);
-            const double *px = x.data();
-            double *py = y.data();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
             for (int i = 0; i < nrows; ++i) {
                 double s = 0;
                 for (const auto [j, a] : row(i))
-                    s += a * px[j];
-                py[i] = s;
+                    s += a * x[j];
+                y[i] = s;
             }
         }
 
