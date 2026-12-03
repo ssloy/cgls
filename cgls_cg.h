@@ -75,14 +75,19 @@ namespace cgls {
             return rr;
         };
 
+        bool positive_diagonal = true;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(&&:positive_diagonal)
+#endif
         for (int i = 0; i < n; ++i) {
             const double d = A(i, i);
-            if (!(d > 0)) { // also catches a missing diagonal entry and NaN
-                res.status = CGStatus::breakdown;
-                res.residual = std::sqrt(residual() / bb);
-                return res;
-            }
+            positive_diagonal = positive_diagonal && d > 0; // also catches a missing diagonal entry and NaN
             M[i] = 1 / d;
+        }
+        if (!positive_diagonal) {
+            res.status = CGStatus::breakdown;
+            res.residual = std::sqrt(residual() / bb);
+            return res;
         }
 
         double rr = residual(); // ||r||^2
