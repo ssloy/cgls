@@ -161,12 +161,48 @@ namespace cgls {
         }
 
         CRSMatrix transpose() const {
-            std::vector<Triplet> triplets;
-            triplets.reserve(nnz());
-            for (int i = 0; i < nrows; ++i)
-                for (const auto [j, a] : row(i))
-                    triplets.push_back({j, i, a});
-            return CRSMatrix(ncols, nrows, triplets);
+            // Counting sort, in parallel over fixed blocks of rows: count[b][j] = number of entries of column j in block b.
+            const int nblocks = 16;
+            auto first_row = [&](int b) { return static_cast<int>(static_cast<long long>(nrows) * b / nblocks); };
+            std::vector<std::vector<int>> count(nblocks, std::vector<int>(ncols, 0));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (int b = 0; b < nblocks; ++b)
+                for (int i = first_row(b); i < first_row(b + 1); ++i)
+                    for (const auto [j, a] : row(i))
+                        ++count[b][j];
+
+            // Turn the counts into write positions: within row j of A^T, block 0 comes first, then block 1, ...
+            CRSMatrix T;
+            T.nrows = ncols;
+            T.ncols = nrows;
+            T.offset.assign(ncols + 1, 0);
+            int pos = 0;
+            for (int j = 0; j < ncols; ++j) {
+                T.offset[j] = pos;
+                for (int b = 0; b < nblocks; ++b) {
+                    const int c = count[b][j];
+                    count[b][j] = pos;
+                    pos += c;
+                }
+            }
+            T.offset[ncols] = pos;
+
+            // Scatter the entries. Rows are visited in increasing order, so each row of A^T comes out sorted.
+            T.col.resize(pos);
+            T.val.resize(pos);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (int b = 0; b < nblocks; ++b)
+                for (int i = first_row(b); i < first_row(b + 1); ++i)
+                    for (const auto [j, a] : row(i)) {
+                        const int k = count[b][j]++;
+                        T.col[k] = i;
+                        T.val[k] = a;
+                    }
+            return T;
         }
 
         CRSMatrix gram() const {
@@ -210,13 +246,19 @@ namespace cgls {
             N.offset.assign(ncols + 1, 0);
             for (int j = 0; j < ncols; ++j)
                 N.offset[j + 1] = N.offset[j] + static_cast<int>(rows[j].size());
-            N.col.reserve(N.offset[ncols]);
-            N.val.reserve(N.offset[ncols]);
-            for (const auto &r : rows)
-                for (const auto [k, v] : r) {
-                    N.col.push_back(k);
-                    N.val.push_back(v);
+            N.col.resize(N.offset[ncols]);
+            N.val.resize(N.offset[ncols]);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (int j = 0; j < ncols; ++j) {
+                int k = N.offset[j];
+                for (const auto [c, v] : rows[j]) {
+                    N.col[k] = c;
+                    N.val[k] = v;
+                    ++k;
                 }
+            }
             return N;
         }
     };
