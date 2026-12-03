@@ -4,7 +4,6 @@
 #include <cassert>
 #include <cstddef>
 #include <iterator>
-#include <utility>
 #include <vector>
 
 namespace cgls {
@@ -59,28 +58,43 @@ namespace cgls {
 
         CRSMatrix() = default;
 
-        // Build an nrows x ncols matrix from triplets in any order. Triplets with the same (row, col) are summed into a single entry.
-        CRSMatrix(int nrows, int ncols, std::vector<Triplet> triplets)
+        // Build an nrows x ncols matrix from triplets in any order.
+        // Triplets with the same (row, col) are summed into a single entry.
+        CRSMatrix(int nrows, int ncols, const std::vector<Triplet> &triplets)
             : nrows(nrows), ncols(ncols), offset(nrows + 1, 0) {
                 assert(nrows >= 0 && ncols >= 0);
-                std::ranges::sort(triplets, {}, [](const Triplet &t) { return std::pair{t.row, t.col}; });
-                col.reserve(triplets.size());
-                val.reserve(triplets.size());
-                int last_row = -1; // row of the last stored entry; col.back() is its column
+
+                // bucket the triplets by row (counting sort): row i gets entries[start[i], start[i + 1])
+                std::vector<int> start(nrows + 1, 0);
                 for (const Triplet &t : triplets) {
                     assert(t.row >= 0 && t.row < nrows && "Triplet row index out of range");
                     assert(t.col >= 0 && t.col < ncols && "Triplet column index out of range");
-                    if (t.row == last_row && t.col == col.back()) { // duplicate of the last entry
-                        val.back() += t.val;
-                        continue;
-                    }
-                    last_row = t.row;
-                    col.push_back(t.col);
-                    val.push_back(t.val);
-                    ++offset[t.row + 1];
+                    ++start[t.row + 1];
                 }
                 for (int i = 0; i < nrows; ++i)
-                    offset[i + 1] += offset[i];
+                    start[i + 1] += start[i];
+                std::vector<Entry> entries(triplets.size());
+                std::vector<int> next(start.begin(), start.end() - 1); // next free slot of each row
+                for (const Triplet &t : triplets)
+                    entries[next[t.row]++] = {t.col, t.val};
+
+                // sort each row by column and sum the duplicates
+                col.reserve(triplets.size());
+                val.reserve(triplets.size());
+                for (int i = 0; i < nrows; ++i) {
+                    const auto first = entries.begin() + start[i];
+                    const auto last  = entries.begin() + start[i + 1];
+                    std::ranges::sort(first, last, {}, &Entry::col);
+                    for (auto e = first; e != last; ++e) {
+                        if (e != first && e->col == col.back()) { // duplicate of the previous entry of the row
+                            val.back() += e->val;
+                            continue;
+                        }
+                        col.push_back(e->col);
+                        val.push_back(e->val);
+                    }
+                    offset[i + 1] = static_cast<int>(col.size());
+                }
             }
 
         int nnz() const { return static_cast<int>(col.size()); }
@@ -112,6 +126,22 @@ namespace cgls {
 
         void set_zero() { // zero all the values, keep the sparsity pattern
             std::ranges::fill(val, 0.);
+        }
+
+        // Fill the strict upper triangle from the lower one: A(j, i) = A(i, j) for every stored (i, j) with j < i.
+        void copy_lower_to_upper() {
+            assert(nrows == ncols && "copy_lower_to_upper: the matrix must be square");
+            // Visiting the rows i in increasing order meets the lower entries (i, j) of each column j in increasing i,
+            // which is the order of their mirrors (j, i) in row j: one cursor per row finds the mirrors without searching.
+            std::vector<int> next(nrows); // next upper entry of each row
+            for (int j = 0; j < nrows; ++j)
+                next[j] = static_cast<int>(std::upper_bound(col.begin() + offset[j], col.begin() + offset[j + 1], j) - col.begin());
+            for (int i = 0; i < nrows; ++i)
+                for (int k = offset[i]; k < offset[i + 1] && col[k] < i; ++k) {
+                    const int j = col[k];
+                    assert(next[j] < offset[j + 1] && col[next[j]] == i && "copy_lower_to_upper: the pattern is not symmetric");
+                    val[next[j]++] = val[k];
+                }
         }
 
         void mult(const std::vector<double> &x, std::vector<double> &y) const { // y = A x

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <map>
 #include <random>
 #include <ranges>
 #include <utility>
@@ -262,4 +263,75 @@ TEST_CASE("gram matches the sum of row outer products on a large matrix", "[crs]
     for (int k = 0; k < N.nnz(); ++k) max_diff = std::max(max_diff, std::abs(N.val[k] - expected.val[k]));
     CHECK(max_diff <= 1e-12);
     CHECK(N.row(ncols - 1).empty());
+}
+
+TEST_CASE("Construction from many shuffled triplets with duplicates", "[crs]") {
+    const int nrows = 3000, ncols = 2000;
+    std::mt19937 rng(13);
+    std::uniform_int_distribution<int> pick_row(0, nrows - 1), pick_col(0, ncols - 1);
+    std::vector<Triplet> T;
+    for (int k = 0; k < 40000; ++k) {
+        // Integer values keep the sums exact whatever the order they are added in.
+        T.push_back({pick_row(rng), pick_col(rng), static_cast<double>(k % 7 - 3)});
+        if (k % 5 == 0) T.push_back(T.back()); // plenty of duplicates
+    }
+    std::map<std::pair<int, int>, double> expected;
+    for (const Triplet &t : T) expected[{t.row, t.col}] += t.val;
+
+    std::shuffle(T.begin(), T.end(), rng);
+    const CRSMatrix A(nrows, ncols, T);
+    REQUIRE(A.nnz() == static_cast<int>(expected.size()));
+    auto it = expected.begin(); // std::map iterates in (row, col) order, like the CRS storage
+    bool same = true;
+    for (int i = 0; i < nrows; ++i)
+        for (const auto [j, a] : A.row(i)) {
+            same = same && it->first == std::pair{i, j} && it->second == a;
+            ++it;
+        }
+    CHECK(same);
+}
+
+TEST_CASE("copy_lower_to_upper mirrors the lower triangle", "[crs]") {
+    // Pattern of [ x x . x ]
+    //            [ x x x . ]
+    //            [ . x x . ]
+    //            [ x . . x ]
+    CRSMatrix A(4, 4, {{0, 0, 0.}, {0, 1, 0.}, {0, 3, 0.}, {1, 0, 0.}, {1, 1, 0.}, {1, 2, 0.},
+                       {2, 1, 0.}, {2, 2, 0.}, {3, 0, 0.}, {3, 3, 0.}});
+    A.add(0, 0, 1.);
+    A.add(1, 0, 2.);
+    A.add(1, 1, 3.);
+    A.add(2, 1, 4.);
+    A.add(2, 2, 5.);
+    A.add(3, 0, 6.);
+    A.add(3, 3, 7.);
+    A.copy_lower_to_upper();
+    CHECK(A(0, 1) == 2.);
+    CHECK(A(1, 2) == 4.);
+    CHECK(A(0, 3) == 6.);
+    CHECK(A(1, 0) == 2.); // the lower triangle and the diagonal are untouched
+    CHECK(A(2, 2) == 5.);
+}
+
+TEST_CASE("copy_lower_to_upper gives a symmetric matrix on a large random pattern", "[crs]") {
+    const int n = 5000;
+    std::mt19937 rng(17);
+    std::uniform_int_distribution<int> pick(0, n - 1);
+    std::uniform_real_distribution<double> pick_val(-1., 1.);
+    std::vector<Triplet> pattern;
+    for (int k = 0; k < 30000; ++k) {
+        const int i = pick(rng), j = pick(rng);
+        pattern.push_back({i, j, 0.});
+        pattern.push_back({j, i, 0.});
+    }
+    CRSMatrix A(n, n, pattern);
+    for (int i = 0; i < n; ++i) // random values on the lower triangle, garbage on the upper one
+        for (int k = A.offset[i]; k < A.offset[i + 1]; ++k)
+            A.val[k] = A.col[k] <= i ? pick_val(rng) : 99.;
+    A.copy_lower_to_upper();
+
+    const CRSMatrix At = A.transpose();
+    CHECK(At.offset == A.offset);
+    CHECK(At.col == A.col);
+    CHECK(At.val == A.val);
 }
