@@ -104,6 +104,16 @@ namespace cgls {
             return k < 0 ? 0 : val[k];
         }
 
+        void add(int i, int j, double v) { // A(i, j) += v; (i, j) must be in the sparsity pattern
+            const int k = find(i, j);
+            assert(k >= 0 && "add: (i, j) is not in the sparsity pattern");
+            val[k] += v;
+        }
+
+        void set_zero() { // zero all the values, keep the sparsity pattern
+            std::ranges::fill(val, 0.);
+        }
+
         void mult(const std::vector<double> &x, std::vector<double> &y) const { // y = A x
             assert(static_cast<int>(x.size()) == ncols);
             assert(&x != &y && "mult: x and y must be different vectors");
@@ -123,6 +133,39 @@ namespace cgls {
             std::vector<double> y;
             mult(x, y);
             return y;
+        }
+
+        void mult_transpose(const std::vector<double> &x, std::vector<double> &y) const { // y = A^T x (single-threaded)
+            assert(static_cast<int>(x.size()) == nrows);
+            assert(&x != &y && "mult_transpose: x and y must be different vectors");
+            y.assign(ncols, 0.);
+            for (int i = 0; i < nrows; ++i)
+                for (const auto [j, a] : row(i))
+                    y[j] += a * x[i];
+        }
+
+        std::vector<double> mult_transpose(const std::vector<double> &x) const { // A^T x
+            std::vector<double> y;
+            mult_transpose(x, y);
+            return y;
+        }
+
+        CRSMatrix transpose() const {
+            std::vector<Triplet> triplets;
+            triplets.reserve(nnz());
+            for (int i = 0; i < nrows; ++i)
+                for (const auto [j, a] : row(i))
+                    triplets.push_back({j, i, a});
+            return CRSMatrix(ncols, nrows, std::move(triplets));
+        }
+
+        CRSMatrix gram() const { // A^T A, the Gram matrix of the columns of A: symmetric positive semi-definite
+            std::vector<Triplet> triplets;
+            for (int i = 0; i < nrows; ++i) // A^T A is the sum over the rows a_i of A of the outer products a_i^T a_i
+                for (const auto [j, a] : row(i))
+                    for (const auto [k, c] : row(i))
+                        triplets.push_back({j, k, a * c});
+            return CRSMatrix(ncols, ncols, std::move(triplets));
         }
     };
 

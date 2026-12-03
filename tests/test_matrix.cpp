@@ -12,6 +12,7 @@
 
 using cgls::CRSMatrix;
 using cgls::Triplet;
+using Catch::Matchers::WithinAbs;
 using Catch::Matchers::WithinRel;
 
 static_assert(std::forward_iterator<CRSMatrix::RowIterator>);
@@ -148,3 +149,87 @@ TEST_CASE("mult reuses the output vector", "[crs]") {
     CHECK(y == std::vector<double>{2., 3.});
 }
 
+
+TEST_CASE("add and set_zero refill the values of a fixed pattern", "[crs]") {
+    CRSMatrix A(2, 3, {{0, 0, 0.}, {0, 2, 0.}, {1, 1, 0.}}); // pattern only
+    A.add(0, 2, 1.5);
+    A.add(0, 2, 1.);
+    A.add(1, 1, -4.);
+    CHECK(A(0, 0) == 0.);
+    CHECK(A(0, 2) == 2.5);
+    CHECK(A(1, 1) == -4.);
+
+    A.set_zero();
+    CHECK(A.nnz() == 3);
+    CHECK(A.val == std::vector<double>{0., 0., 0.});
+    CHECK(A.find(0, 2) >= 0);
+}
+
+TEST_CASE("transpose swaps rows and columns", "[crs]") {
+    // [ 1 0 2 ]
+    // [ 0 3 0 ]
+    const CRSMatrix A(2, 3, {{0, 0, 1.}, {0, 2, 2.}, {1, 1, 3.}});
+    const CRSMatrix At = A.transpose();
+    CHECK(At.nrows == 3);
+    CHECK(At.ncols == 2);
+    CHECK(At.nnz() == 3);
+    CHECK(At(0, 0) == 1.);
+    CHECK(At(2, 0) == 2.);
+    CHECK(At(1, 1) == 3.);
+    CHECK(At(0, 1) == 0.);
+
+    const CRSMatrix Att = At.transpose();
+    CHECK(Att.offset == A.offset);
+    CHECK(Att.col == A.col);
+    CHECK(Att.val == A.val);
+}
+
+TEST_CASE("mult_transpose matches the product with the transpose", "[crs]") {
+    const int nrows = 3000, ncols = 2000;
+    std::mt19937 rng(7);
+    std::uniform_int_distribution<int> pick_col(0, ncols - 1);
+    std::uniform_real_distribution<double> pick_val(-1., 1.);
+    std::vector<Triplet> T;
+    for (int i = 0; i < nrows; ++i)
+        for (int k = 0; k < 5; ++k) T.push_back({i, pick_col(rng), pick_val(rng)});
+    const CRSMatrix A(nrows, ncols, T);
+    std::vector<double> x(nrows);
+    for (double &xi : x) xi = pick_val(rng);
+
+    std::vector<double> y{1., 2., 3.}; // wrong size and stale content
+    A.mult_transpose(x, y);
+    const std::vector<double> expected = A.transpose() * x;
+    REQUIRE(y.size() == expected.size());
+    for (int j = 0; j < ncols; ++j) {
+        INFO("column " << j);
+        if (expected[j] == 0.) CHECK(y[j] == 0.);
+        else CHECK_THAT(y[j], WithinRel(expected[j], 1e-12));
+    }
+    CHECK(A.mult_transpose(x) == y);
+}
+
+TEST_CASE("gram matches a dense A^T A", "[crs]") {
+    const int nrows = 40, ncols = 12;
+    std::mt19937 rng(3);
+    std::uniform_int_distribution<int> pick_col(0, ncols - 1);
+    std::uniform_real_distribution<double> pick_val(-1., 1.);
+    std::vector<Triplet> T;
+    std::vector<std::vector<double>> dense(nrows, std::vector<double>(ncols, 0.));
+    for (int i = 0; i < nrows; ++i)
+        for (int k = 0; k < 3; ++k) {
+            const Triplet t{i, pick_col(rng), pick_val(rng)};
+            T.push_back(t);
+            dense[t.row][t.col] += t.val;
+        }
+    const CRSMatrix N = CRSMatrix(nrows, ncols, T).gram();
+    REQUIRE(N.nrows == ncols);
+    REQUIRE(N.ncols == ncols);
+    for (int j = 0; j < ncols; ++j)
+        for (int k = 0; k < ncols; ++k) {
+            double expected = 0.;
+            for (int i = 0; i < nrows; ++i) expected += dense[i][j] * dense[i][k];
+            INFO("entry (" << j << ", " << k << ")");
+            CHECK_THAT(N(j, k), WithinAbs(expected, 1e-12));
+            CHECK((N.find(j, k) >= 0) == (N.find(k, j) >= 0)); // symmetric pattern
+        }
+}

@@ -39,7 +39,7 @@ namespace cgls {
         return s;
     }
 
-    // Solve A x = b for a symmetric positive definite A with the Jacobi preconditioner
+    // Solve A x = b for a symmetric positive definite A with the Jacobi preconditioner M = diag(A)^-1
     // On input x is the initial guess
     // On output x holds the last iterate, whatever the status.
 
