@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstddef>
 #include <iterator>
+#include <ranges>
 #include <vector>
 
 namespace cgls {
@@ -26,29 +27,20 @@ namespace cgls {
             using value_type = Entry;
             using difference_type = std::ptrdiff_t;
 
-            RowIterator() = default;
+            RowIterator() : c(nullptr), v(nullptr) {}
             RowIterator(const int *c, const double *v) : c(c), v(v) {}
 
             Entry operator*() const { return {*c, *v}; }
             RowIterator &operator++() { ++c; ++v; return *this; }
             RowIterator operator++(int) { RowIterator old = *this; ++*this; return old; }
             bool operator==(const RowIterator &o) const { return c == o.c; }
+            difference_type operator-(const RowIterator &o) const { return c - o.c; } // lets a row know its size
         private:
-            const int *c = nullptr;
-            const double *v = nullptr;
+            const int *c;
+            const double *v;
         };
 
-        struct Row { // the entries of one row, in increasing column order: for (auto [j, v] : A.row(i)) ...
-            Row() = default;
-            Row(RowIterator first, RowIterator last, int size) : first(first), last(last), n(size) {}
-            RowIterator begin() const { return first; }
-            RowIterator end()   const { return last;  }
-            int size() const { return n; }
-            bool empty() const { return n == 0; }
-        private:
-            RowIterator first, last;
-            int n = 0;
-        };
+        using Row = std::ranges::subrange<RowIterator>; // the entries of one row, in increasing column order: for (auto [j, v] : A.row(i)) ...
 
         int nrows = 0;
         int ncols = 0;
@@ -102,7 +94,7 @@ namespace cgls {
         Row row(int i) const { // read-only view on the row i
             assert(i >= 0 && i < nrows);
             const int k0 = offset[i], k1 = offset[i + 1];
-            return { {col.data() + k0, val.data() + k0}, { col.data() + k1, val.data() + k1 }, k1 - k0 };
+            return { RowIterator(col.data() + k0, val.data() + k0), RowIterator(col.data() + k1, val.data() + k1) };
         }
 
         int find(int i, int j) const { // index of (i, j) in col/val, or -1 if (i, j) is not stored
