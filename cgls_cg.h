@@ -27,18 +27,6 @@ namespace cgls {
         bool converged() const { return status == CGStatus::converged; }
     };
 
-    inline double dot(const std::vector<double> &u, const std::vector<double> &v) {
-        assert(u.size() == v.size());
-        const int n = static_cast<int>(u.size());
-        double s = 0;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(+:s)
-#endif
-        for (int i = 0; i < n; ++i)
-            s += u[i] * v[i];
-        return s;
-    }
-
     // Solve A x = b for a symmetric positive definite A with the Jacobi preconditioner M = diag(A)^-1
     // On input x is the initial guess
     // On output x holds the last iterate, whatever the status.
@@ -53,13 +41,6 @@ namespace cgls {
             x.assign(n, 0);
 
         CGResult res;
-        const double bb = dot(b, b);
-        if (bb == 0) { // the solution is x = 0
-            x.assign(n, 0);
-            return res;
-        }
-        const double thr = opt.tol * opt.tol * bb; // converged when ||r||^2 <= thr
-
         std::vector<double> r(n), p(n), Ap(n), M(n);
 
         auto residual = [&]() { // r = b - A x, returns ||r||^2
@@ -76,19 +57,26 @@ namespace cgls {
         };
 
         bool positive_diagonal = true;
+        double bb = 0; // ||b||^2
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(&&:positive_diagonal)
+#pragma omp parallel for schedule(static) reduction(&&:positive_diagonal) reduction(+:bb)
 #endif
         for (int i = 0; i < n; ++i) {
             const double d = A(i, i);
             positive_diagonal = positive_diagonal && d > 0; // also catches a missing diagonal entry and NaN
             M[i] = 1 / d;
+            bb += b[i] * b[i];
+        }
+        if (bb == 0) { // the solution is x = 0, whatever the matrix
+            x.assign(n, 0);
+            return res;
         }
         if (!positive_diagonal) {
             res.status = CGStatus::breakdown;
             res.residual = std::sqrt(residual() / bb);
             return res;
         }
+        const double thr = opt.tol * opt.tol * bb; // converged when ||r||^2 <= thr
 
         double rr = residual(); // ||r||^2
         double rz = 0;         // r^T M r
@@ -106,7 +94,7 @@ namespace cgls {
                 break;
             }
 
-            double pAp = 0; // computing pAp during the product (as opposed to calling dot(p, Ap)) is faster on small systems 
+            double pAp = 0; // computing pAp during the product (rather than in a separate loop) is faster on small systems 
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(+:pAp)
 #endif
