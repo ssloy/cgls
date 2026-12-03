@@ -21,9 +21,12 @@ static double norm(const std::vector<double> &v) {
 
 // ||A^T (b - A x)|| / ||A^T b||, computed independently of the solver.
 static double normal_residual(const CRSMatrix &A, const std::vector<double> &b, const std::vector<double> &x) {
-    std::vector<double> r = A * x;
+    std::vector<double> r, Atr, Atb;
+    A.mult(x, r);
     for (std::size_t i = 0; i < r.size(); ++i) r[i] = b[i] - r[i];
-    return norm(A.transpose() * r) / norm(A.transpose() * b);
+    A.mult_transpose(r, Atr);
+    A.mult_transpose(b, Atb);
+    return norm(Atr) / norm(Atb);
 }
 
 TEST_CASE("Line fit matches the closed-form regression", "[lsq]") {
@@ -65,7 +68,8 @@ TEST_CASE("Consistent overdetermined system recovers the exact solution", "[lsq]
     const CRSMatrix A(nrows, ncols, T);
     std::vector<double> x_exact(ncols);
     for (int j = 0; j < ncols; ++j) x_exact[j] = std::cos(0.3 * j);
-    const std::vector<double> b = A * x_exact;
+    std::vector<double> b;
+    A.mult(x_exact, b);
 
     std::vector<double> x;
     const auto res = cgls::least_squares(A, b, x, {.tol = 1e-12});

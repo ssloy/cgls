@@ -159,12 +159,6 @@ namespace cgls {
             }
         }
 
-        std::vector<double> operator*(const std::vector<double> &x) const {
-            std::vector<double> y;
-            mult(x, y);
-            return y;
-        }
-
         void mult_transpose(const std::vector<double> &x, std::vector<double> &y) const { // y = A^T x (single-threaded)
             assert(static_cast<int>(x.size()) == nrows);
             assert(&x != &y && "mult_transpose: x and y must be different vectors");
@@ -172,12 +166,6 @@ namespace cgls {
             for (int i = 0; i < nrows; ++i)
                 for (const auto [j, a] : row(i))
                     y[j] += a * x[i];
-        }
-
-        std::vector<double> mult_transpose(const std::vector<double> &x) const { // A^T x
-            std::vector<double> y;
-            mult_transpose(x, y);
-            return y;
         }
 
         CRSMatrix transpose() const {

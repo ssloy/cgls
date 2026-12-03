@@ -68,7 +68,9 @@ TEST_CASE("Default matrix is empty", "[crs]") {
     CHECK(A.ncols == 0);
     CHECK(A.nnz() == 0);
     CHECK(A.offset == std::vector<int>{0});
-    CHECK((A * std::vector<double>{}).empty());
+    std::vector<double> y{1.};
+    A.mult({}, y);
+    CHECK(y.empty());
 }
 
 TEST_CASE("Triplets in any order are sorted into rows", "[crs]") {
@@ -113,7 +115,9 @@ TEST_CASE("Matrix-vector product on a small rectangular matrix", "[crs]") {
     // [ 0 3 0 ] * [2] = [ 6]
     //             [3]
     const CRSMatrix A(2, 3, {{0, 0, 1.}, {0, 2, 2.}, {1, 1, 3.}});
-    CHECK(A * std::vector<double>{1., 2., 3.} == std::vector<double>{7., 6.});
+    std::vector<double> y;
+    A.mult({1., 2., 3.}, y);
+    CHECK(y == std::vector<double>{7., 6.});
 }
 
 TEST_CASE("Matrix-vector product matches a dense reference", "[crs]") {
@@ -135,7 +139,8 @@ TEST_CASE("Matrix-vector product matches a dense reference", "[crs]") {
     for (const Triplet &t : T) expected[t.row] += t.val * x[t.col];
 
     const CRSMatrix A(nrows, ncols, T);
-    const std::vector<double> y = A * x;
+    std::vector<double> y;
+    A.mult(x, y);
     REQUIRE(y.size() == static_cast<std::size_t>(nrows));
     for (int i = 0; i < nrows; ++i) {
         INFO("row " << i);
@@ -200,14 +205,14 @@ TEST_CASE("mult_transpose matches the product with the transpose", "[crs]") {
 
     std::vector<double> y{1., 2., 3.}; // wrong size and stale content
     A.mult_transpose(x, y);
-    const std::vector<double> expected = A.transpose() * x;
+    std::vector<double> expected;
+    A.transpose().mult(x, expected);
     REQUIRE(y.size() == expected.size());
     for (int j = 0; j < ncols; ++j) {
         INFO("column " << j);
         if (expected[j] == 0.) CHECK(y[j] == 0.);
         else CHECK_THAT(y[j], WithinRel(expected[j], 1e-12));
     }
-    CHECK(A.mult_transpose(x) == y);
 }
 
 TEST_CASE("gram matches a dense A^T A", "[crs]") {

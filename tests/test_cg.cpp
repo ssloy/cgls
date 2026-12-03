@@ -48,7 +48,8 @@ static double norm(const std::vector<double> &v) {
 
 // ||b - A x|| / ||b||, computed independently of the solver.
 static double rel_residual(const CRSMatrix &A, const std::vector<double> &b, const std::vector<double> &x) {
-    std::vector<double> r = A * x;
+    std::vector<double> r;
+    A.mult(x, r);
     for (std::size_t i = 0; i < r.size(); ++i) r[i] = b[i] - r[i];
     return norm(r) / norm(b);
 }
@@ -58,7 +59,8 @@ TEST_CASE("CG solves a 1D Laplacian with a known solution", "[cg]") {
     const CRSMatrix A = laplacian_1d(n);
     std::vector<double> x_exact(n);
     for (int i = 0; i < n; ++i) x_exact[i] = std::sin(0.1 * i) + 0.01 * i;
-    const std::vector<double> b = A * x_exact;
+    std::vector<double> b;
+    A.mult(x_exact, b);
 
     std::vector<double> x;
     const auto res = cgls::cg(A, b, x, {.tol = 1e-12});
@@ -126,7 +128,8 @@ TEST_CASE("Zero right-hand side gives x = 0 without iterating", "[cg]") {
 TEST_CASE("Starting from the exact solution takes no iteration", "[cg]") {
     const CRSMatrix A(3, 3, {{0, 0, 2.}, {1, 1, 4.}, {2, 2, 8.}, {0, 1, 1.}, {1, 0, 1.}});
     std::vector<double> x{1., -1., 0.5};
-    const std::vector<double> b = A * x;
+    std::vector<double> b;
+    A.mult(x, b);
     const std::vector<double> x0 = x;
     const auto res = cgls::cg(A, b, x);
     CHECK(res.converged());
