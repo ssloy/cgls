@@ -1,4 +1,5 @@
 #include "cgls_lsq.h"
+#include "helpers.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -12,12 +13,6 @@ using cgls::CRSMatrix;
 using cgls::Triplet;
 using Catch::Matchers::WithinAbs;
 using Catch::Matchers::WithinRel;
-
-static double norm(const std::vector<double> &v) {
-    double s = 0.;
-    for (double a : v) s += a * a;
-    return std::sqrt(s);
-}
 
 // ||A^T (b - A x)|| / ||A^T b||, computed independently of the solver.
 static double normal_residual(const CRSMatrix &A, const std::vector<double> &b, const std::vector<double> &x) {

@@ -16,7 +16,7 @@ namespace cgls {
     };
 
     struct CRSMatrix {
-        struct Entry { // read-only iterator
+        struct Entry { // one stored coefficient, as yielded by iterating over a row
             int col;
             double val;
         };
@@ -170,7 +170,7 @@ namespace cgls {
         }
 
         CRSMatrix gram() const {
-            // Build A^T A one row at a time. Row j of A^A is the sum, over the entries a_ij in column j of A, of a_ij times row i of A.
+            // Build A^T A one row at a time. Row j of A^T A is the sum, over the entries a_ij in column j of A, of a_ij times row i of A.
             // Those entries are row j of A^T, which is why it calls transpose() first.
             // Each row is summed in a dense array, then the touched columns are sorted and copied out.
             const CRSMatrix At = transpose();

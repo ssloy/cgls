@@ -1,4 +1,5 @@
 #include "cgls_cg.h"
+#include "helpers.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -38,12 +39,6 @@ static CRSMatrix laplacian_2d(int m) {
             if (j + 1 < m) T.push_back({k, k + 1, -1.});
         }
     return CRSMatrix(n, n, T);
-}
-
-static double norm(const std::vector<double> &v) {
-    double s = 0.;
-    for (double a : v) s += a * a;
-    return std::sqrt(s);
 }
 
 // ||b - A x|| / ||b||, computed independently of the solver.
