@@ -151,21 +151,78 @@ namespace cgls {
         }
 
         CRSMatrix transpose() const {
-            std::vector<Triplet> triplets;
-            triplets.reserve(nnz());
+            // It is implemented as a counting sort:
+            // it counts the entries in each column of A, takes the running sum to get the row offsets of A^T, then places each entry.
+            // Since rows are visited in increasing order, columns come out already sorted.
+            CRSMatrix T;
+            T.nrows = ncols;
+            T.ncols = nrows;
+            T.offset.assign(ncols + 1, 0);
+            for (int j : col) // count the entries of each column of A, i.e. of each row of T
+                ++T.offset[j + 1];
+            for (int j = 0; j < ncols; ++j)
+                T.offset[j + 1] += T.offset[j];
+            T.col.resize(nnz());
+            T.val.resize(nnz());
+            std::vector<int> next(T.offset.begin(), T.offset.end() - 1); // next free slot in each row of T
             for (int i = 0; i < nrows; ++i)
-                for (const auto [j, a] : row(i))
-                    triplets.push_back({j, i, a});
-            return CRSMatrix(ncols, nrows, std::move(triplets));
+                for (const auto [j, a] : row(i)) {
+                    T.col[next[j]] = i;
+                    T.val[next[j]] = a;
+                    ++next[j];
+                }
+            return T;
         }
 
-        CRSMatrix gram() const { // A^T A, the Gram matrix of the columns of A: symmetric positive semi-definite
-            std::vector<Triplet> triplets;
-            for (int i = 0; i < nrows; ++i) // A^T A is the sum over the rows a_i of A of the outer products a_i^T a_i
-                for (const auto [j, a] : row(i))
-                    for (const auto [k, c] : row(i))
-                        triplets.push_back({j, k, a * c});
-            return CRSMatrix(ncols, ncols, std::move(triplets));
+        CRSMatrix gram() const {
+            // Build A^T A one row at a time. Row j of A^A is the sum, over the entries a_ij in column j of A, of a_ij times row i of A.
+            // Those entries are row j of A^T, which is why it calls transpose() first.
+            // Each row is summed in a dense array, then the touched columns are sorted and copied out.
+            const CRSMatrix At = transpose();
+            std::vector<std::vector<Entry>> rows(ncols);
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
+            {
+                std::vector<double> sum(ncols, 0.);    // dense accumulator for the current row
+                std::vector<bool> used(ncols, false);  // columns touched in the current row
+                std::vector<int> cols;                 // the same, as a list
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 64)
+#endif
+                for (int j = 0; j < ncols; ++j) {
+                    for (const auto [i, a] : At.row(j))
+                        for (const auto [k, c] : row(i)) {
+                            if (!used[k]) {
+                                used[k] = true;
+                                cols.push_back(k);
+                            }
+                            sum[k] += a * c;
+                        }
+                    std::ranges::sort(cols);
+                    rows[j].reserve(cols.size());
+                    for (int k : cols) {
+                        rows[j].push_back({k, sum[k]});
+                        sum[k] = 0.;
+                        used[k] = false;
+                    }
+                    cols.clear();
+                }
+            }
+
+            CRSMatrix N;
+            N.nrows = N.ncols = ncols;
+            N.offset.assign(ncols + 1, 0);
+            for (int j = 0; j < ncols; ++j)
+                N.offset[j + 1] = N.offset[j] + static_cast<int>(rows[j].size());
+            N.col.reserve(N.offset[ncols]);
+            N.val.reserve(N.offset[ncols]);
+            for (const auto &r : rows)
+                for (const auto [k, v] : r) {
+                    N.col.push_back(k);
+                    N.val.push_back(v);
+                }
+            return N;
         }
     };
 

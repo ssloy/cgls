@@ -4,6 +4,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <random>
 #include <ranges>
@@ -232,4 +233,33 @@ TEST_CASE("gram matches a dense A^T A", "[crs]") {
             CHECK_THAT(N(j, k), WithinAbs(expected, 1e-12));
             CHECK((N.find(j, k) >= 0) == (N.find(k, j) >= 0)); // symmetric pattern
         }
+}
+
+TEST_CASE("gram matches the sum of row outer products on a large matrix", "[crs]") {
+    // Large enough to run multithreaded; the last column is left empty.
+    const int nrows = 8000, ncols = 2500;
+    std::mt19937 rng(9);
+    std::uniform_int_distribution<int> pick_col(0, ncols - 2);
+    std::uniform_real_distribution<double> pick_val(-1., 1.);
+    std::vector<Triplet> T;
+    for (int i = 0; i < nrows; ++i)
+        for (int k = 0; k < 6; ++k) T.push_back({i, pick_col(rng), pick_val(rng)});
+    const CRSMatrix A(nrows, ncols, T);
+
+    // Reference: A^T A as the sum over the rows a_i of the outer products a_i^T a_i, assembled from triplets.
+    std::vector<Triplet> outer;
+    for (int i = 0; i < nrows; ++i)
+        for (const auto [j, a] : A.row(i))
+            for (const auto [k, c] : A.row(i)) outer.push_back({j, k, a * c});
+    const CRSMatrix expected(ncols, ncols, outer);
+
+    const CRSMatrix N = A.gram();
+    CHECK(N.nrows == ncols);
+    CHECK(N.ncols == ncols);
+    REQUIRE(N.offset == expected.offset);
+    REQUIRE(N.col == expected.col);
+    double max_diff = 0.;
+    for (int k = 0; k < N.nnz(); ++k) max_diff = std::max(max_diff, std::abs(N.val[k] - expected.val[k]));
+    CHECK(max_diff <= 1e-12);
+    CHECK(N.row(ncols - 1).empty());
 }
