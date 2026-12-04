@@ -42,6 +42,7 @@ namespace cgls {
         struct Entry { // one stored coefficient, as yielded by iterating over a row
             int col;
             double val;
+            bool operator==(const Entry &) const = default;
         };
 
         // In C++23 RowIterator can be removed (with #include <span>):
@@ -112,7 +113,7 @@ namespace cgls {
                 for (int i = 0; i < nrows; ++i) {
                     const auto first = entries.begin() + start[i];
                     const auto last  = entries.begin() + start[i + 1];
-                    std::ranges::sort(first, last, {}, &Entry::col);
+                    std::ranges::sort(first, last, {}, &Entry::col); // by column only: the values may hold NaN
                     for (auto e = first; e != last; ++e) {
                         if (e != first && e->col == col.back()) { // duplicate of the previous entry of the row
                             val.back() += e->val;
@@ -258,7 +259,7 @@ namespace cgls {
             N.col.reserve(N.offset[ncols]);
             N.val.reserve(N.offset[ncols]);
             for (const auto &r : rows)
-                for (const auto [k, v] : r) {
+                for (const auto &[k, v] : r) {
                     N.col.push_back(k);
                     N.val.push_back(v);
                 }

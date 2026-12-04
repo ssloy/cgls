@@ -12,28 +12,26 @@
 #include <utility>
 #include <vector>
 
-using cgls::CRSMatrix;
-using cgls::Triplet;
+using namespace cgls;
 using Catch::Matchers::WithinAbs;
 
 static_assert(std::forward_iterator<CRSMatrix::RowIterator>);
 static_assert(std::ranges::forward_range<CRSMatrix::Row>);
-
-// All entries of row i as (col, val) pairs.
-static std::vector<std::pair<int, double>> entries(const CRSMatrix &A, int i) {
-    std::vector<std::pair<int, double>> out;
-    for (const auto [j, a] : A.row(i)) out.emplace_back(j, a);
-    return out;
-}
 
 TEST_CASE("Rows iterate over their entries in column order", "[crs][row]") {
     // [ 1 0 2 ]
     // [ 0 0 0 ]   <- empty row
     // [ 3 4 0 ]
     const CRSMatrix A(3, 3, {{2, 1, 4.}, {0, 2, 2.}, {2, 0, 3.}, {0, 0, 1.}});
-    CHECK(entries(A, 0) == std::vector<std::pair<int, double>>{{0, 1.}, {2, 2.}});
+
+    auto entries =  [](const CRSMatrix &A, int i) -> std::vector<CRSMatrix::Entry> {
+        const auto row = A.row(i);
+        return { row.begin(), row.end() };
+    };
+
+    CHECK(entries(A, 0) == std::vector<CRSMatrix::Entry>{{0, 1.}, {2, 2.}});
     CHECK(entries(A, 1).empty());
-    CHECK(entries(A, 2) == std::vector<std::pair<int, double>>{{0, 3.}, {1, 4.}});
+    CHECK(entries(A, 2) == std::vector<CRSMatrix::Entry>{{0, 3.}, {1, 4.}});
 
     CHECK(A.row(0).size() == 2);
     CHECK(A.row(1).size() == 0);
@@ -56,7 +54,10 @@ TEST_CASE("Iterating all rows visits every stored entry once", "[crs][row]") {
     int count = 0;
     double sum = 0.;
     for (int i = 0; i < A.nrows; ++i)
-        for (const auto [j, a] : A.row(i)) { ++count; sum += a; }
+        for (const auto [j, a] : A.row(i)) {
+            ++count;
+            sum += a;
+        }
     CHECK(count == A.nnz());
     CHECK(sum == 5.); // the duplicate (0, 1) was summed into one entry worth 2
 }
@@ -158,7 +159,6 @@ TEST_CASE("mult reuses the output vector", "[crs]") {
     A.mult({1., 1.}, y);
     CHECK(y == std::vector<double>{2., 3.});
 }
-
 
 TEST_CASE("add and set_zero refill the values of a fixed pattern", "[crs]") {
     CRSMatrix A(2, 3, {{0, 0, 0.}, {0, 2, 0.}, {1, 1, 0.}}); // pattern only
@@ -380,5 +380,4 @@ TEST_CASE("Construction from many shuffled triplets with duplicates", "[crs]") {
         }
     CHECK(same);
 }
-
 

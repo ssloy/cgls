@@ -8,9 +8,7 @@
 #include <random>
 #include <vector>
 
-using cgls::CGStatus;
-using cgls::CRSMatrix;
-using cgls::Triplet;
+using namespace cgls;
 using Catch::Matchers::WithinAbs;
 using Catch::Matchers::WithinRel;
 
