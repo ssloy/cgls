@@ -380,4 +380,3 @@ TEST_CASE("Construction from many shuffled triplets with duplicates", "[crs]") {
         }
     CHECK(same);
 }
-
