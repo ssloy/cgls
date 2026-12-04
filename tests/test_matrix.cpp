@@ -191,6 +191,36 @@ TEST_CASE("transpose swaps rows and columns", "[crs]") {
     CHECK(Att.val == A.val);
 }
 
+TEST_CASE("transpose matches construction from swapped triplets", "[crs]") {
+    // Rectangular, with empty rows (every third one) and empty columns (a band in the middle and the last ones).
+    const int nrows = 3000, ncols = 2000;
+    std::mt19937 rng(23);
+    std::uniform_int_distribution<int> pick_row(0, nrows - 1), pick_col(0, ncols - 1);
+    std::uniform_real_distribution<double> pick_val(-1., 1.);
+    std::vector<Triplet> T;
+    while (T.size() < 40000) {
+        const int i = pick_row(rng), j = pick_col(rng);
+        if (i % 3 == 0 || (j >= 800 && j < 900) || j >= ncols - 50) continue;
+        T.push_back({i, j, pick_val(rng)});
+    }
+    const CRSMatrix A(nrows, ncols, T);
+
+    std::vector<Triplet> swapped; // the stored entries of A, with row and column exchanged
+    for (int i = 0; i < nrows; ++i)
+        for (const auto [j, a] : A.row(i))
+            swapped.push_back({j, i, a});
+    const CRSMatrix expected(ncols, nrows, swapped);
+
+    const CRSMatrix At = A.transpose();
+    CHECK(At.nrows == expected.nrows);
+    CHECK(At.ncols == expected.ncols);
+    CHECK(At.offset == expected.offset);
+    CHECK(At.col == expected.col);
+    CHECK(At.val == expected.val);
+    CHECK(At.row(850).empty());       // an empty column of A is an empty row of A^T
+    CHECK(At.row(ncols - 1).empty());
+}
+
 TEST_CASE("mult_transpose matches the product with the transpose", "[crs]") {
     const int nrows = 3000, ncols = 2000;
     std::mt19937 rng(7);
@@ -242,14 +272,22 @@ TEST_CASE("gram matches a dense A^T A", "[crs]") {
 }
 
 TEST_CASE("gram matches the sum of row outer products on a large matrix", "[crs]") {
-    // Large enough to run multithreaded; the last column is left empty.
+    // Large enough to run multithreaded. Every fourth row is empty, and so are columns 1000..1099 and the last one.
+    // Integer values keep every sum exact whatever the order it is added in, so the values must match bitwise.
     const int nrows = 8000, ncols = 2500;
     std::mt19937 rng(9);
     std::uniform_int_distribution<int> pick_col(0, ncols - 2);
-    std::uniform_real_distribution<double> pick_val(-1., 1.);
+    std::uniform_int_distribution<int> pick_val(-3, 3);
     std::vector<Triplet> T;
-    for (int i = 0; i < nrows; ++i)
-        for (int k = 0; k < 6; ++k) T.push_back({i, pick_col(rng), pick_val(rng)});
+    for (int i = 0; i < nrows; ++i) {
+        if (i % 4 == 0) continue;
+        for (int k = 0; k < 6;) {
+            const int j = pick_col(rng);
+            if (j >= 1000 && j < 1100) continue;
+            T.push_back({i, j, static_cast<double>(pick_val(rng))});
+            ++k;
+        }
+    }
     const CRSMatrix A(nrows, ncols, T);
 
     // Reference: A^T A as the sum over the rows a_i of the outer products a_i^T a_i, assembled from triplets.
@@ -262,11 +300,10 @@ TEST_CASE("gram matches the sum of row outer products on a large matrix", "[crs]
     const CRSMatrix N = A.gram();
     CHECK(N.nrows == ncols);
     CHECK(N.ncols == ncols);
-    REQUIRE(N.offset == expected.offset);
-    REQUIRE(N.col == expected.col);
-    double max_diff = 0.;
-    for (int k = 0; k < N.nnz(); ++k) max_diff = std::max(max_diff, std::abs(N.val[k] - expected.val[k]));
-    CHECK(max_diff <= 1e-12);
+    CHECK(N.offset == expected.offset);
+    CHECK(N.col == expected.col);
+    CHECK(N.val == expected.val);
+    CHECK(N.row(1050).empty()); // an empty column of A gives an empty row of A^T A
     CHECK(N.row(ncols - 1).empty());
 }
 

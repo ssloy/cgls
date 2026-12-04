@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstddef>
 #include <iterator>
+#include <numeric>
 #include <ranges>
 #include <vector>
 
@@ -144,13 +145,28 @@ namespace cgls {
                     y[j] += a * x[i];
         }
 
-        CRSMatrix transpose() const {
-            std::vector<Triplet> triplets;
-            triplets.reserve(nnz());
+        CRSMatrix transpose() const { // counting sort of the entries by column: it is better than creating triplets and relying on the counting sort in the constructor
+            CRSMatrix T;
+            T.nrows = ncols;
+            T.ncols = nrows;
+            T.col.resize(nnz());
+            T.val.resize(nnz());
+
+            // row j of A^T starts where the entries of the columns before j end
+            T.offset.assign(ncols + 1, 0);
+            for (int j : col)
+                ++T.offset[j + 1];
+            std::partial_sum(T.offset.begin(), T.offset.end(), T.offset.begin());
+
+            // visiting the rows of A in order fills each row of A^T in increasing column order
+            std::vector<int> next = T.offset; // next free slot in each row of A^T
             for (int i = 0; i < nrows; ++i)
-                for (const auto [j, a] : row(i))
-                    triplets.push_back({j, i, a});
-            return CRSMatrix(ncols, nrows, triplets);
+                for (const auto [j, a] : row(i)) {
+                    T.col[next[j]] = i;
+                    T.val[next[j]] = a;
+                    ++next[j];
+                }
+            return T;
         }
 
         CRSMatrix gram() const {
