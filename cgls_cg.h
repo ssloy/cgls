@@ -10,7 +10,8 @@ namespace cgls {
 
     struct CGOptions {
         double tol = 1e-10;   // stop when ||b - A x|| <= tol * ||b||
-        int max_iter = 10000; // maximum number of CG iterations
+        int max_iter = -1;    // maximum number of CG iterations; negative means 2n (n = size of the system):
+                              // in floating point CG may need somewhat more than the n of exact arithmetic
     };
 
     enum class CGStatus {
@@ -28,16 +29,18 @@ namespace cgls {
     };
 
     // Solve A x = b for a symmetric positive definite A with the Jacobi preconditioner M = diag(A)^-1
-    // On input x is the initial guess
+    // On input x is the initial guess: empty to start from zero, otherwise it must have the size of b.
     // On output x holds the last iterate, whatever the status.
 
     inline CGResult cg(const CRSMatrix &A, const std::vector<double> &b, std::vector<double> &x, const CGOptions &opt = {}) {
-        assert(A.nrows == A.ncols && "cg: the matrix must be square");
-        assert(static_cast<int>(b.size()) == A.nrows && "cg: b has the wrong size");
-        assert(opt.tol >= 0 && opt.max_iter >= 0);
         const int n = A.nrows;
+        assert(n == A.ncols && "cg: the matrix must be square");
+        assert(static_cast<int>(b.size()) == n && "cg: b has the wrong size");
+        assert((x.empty() || static_cast<int>(x.size()) == n) && "cg: the initial guess has the wrong size");
+        assert(opt.tol >= 0);
+        const int max_iter = opt.max_iter < 0 ? 2*n : opt.max_iter;
 
-        if (static_cast<int>(x.size()) != n) // initial guess is not reliable, start from zero
+        if (x.empty()) // no initial guess, start from zero
             x.assign(n, 0);
 
         CGResult res;
@@ -83,7 +86,7 @@ namespace cgls {
         }
 
         while (rr > thr) {
-            if (res.iterations == opt.max_iter) {
+            if (res.iterations == max_iter) {
                 res.status = CGStatus::max_iterations;
                 break;
             }

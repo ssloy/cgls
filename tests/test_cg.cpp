@@ -132,10 +132,10 @@ TEST_CASE("Starting from the exact solution takes no iteration", "[cg]") {
     CHECK(x == x0);
 }
 
-TEST_CASE("Initial guess of the wrong size is replaced by zero", "[cg]") {
+TEST_CASE("An empty initial guess starts from zero", "[cg]") {
     const CRSMatrix A = laplacian_1d(20);
     const std::vector<double> b(20, 1.);
-    std::vector<double> x{42.};
+    std::vector<double> x;
     const auto res = cgls::cg(A, b, x);
     CHECK(res.converged());
     CHECK(x.size() == 20);

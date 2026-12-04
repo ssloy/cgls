@@ -296,47 +296,4 @@ TEST_CASE("Construction from many shuffled triplets with duplicates", "[crs]") {
     CHECK(same);
 }
 
-TEST_CASE("copy_lower_to_upper mirrors the lower triangle", "[crs]") {
-    // Pattern of [ x x . x ]
-    //            [ x x x . ]
-    //            [ . x x . ]
-    //            [ x . . x ]
-    CRSMatrix A(4, 4, {{0, 0, 0.}, {0, 1, 0.}, {0, 3, 0.}, {1, 0, 0.}, {1, 1, 0.}, {1, 2, 0.},
-                       {2, 1, 0.}, {2, 2, 0.}, {3, 0, 0.}, {3, 3, 0.}});
-    A.add(0, 0, 1.);
-    A.add(1, 0, 2.);
-    A.add(1, 1, 3.);
-    A.add(2, 1, 4.);
-    A.add(2, 2, 5.);
-    A.add(3, 0, 6.);
-    A.add(3, 3, 7.);
-    A.copy_lower_to_upper();
-    CHECK(A(0, 1) == 2.);
-    CHECK(A(1, 2) == 4.);
-    CHECK(A(0, 3) == 6.);
-    CHECK(A(1, 0) == 2.); // the lower triangle and the diagonal are untouched
-    CHECK(A(2, 2) == 5.);
-}
 
-TEST_CASE("copy_lower_to_upper gives a symmetric matrix on a large random pattern", "[crs]") {
-    const int n = 5000;
-    std::mt19937 rng(17);
-    std::uniform_int_distribution<int> pick(0, n - 1);
-    std::uniform_real_distribution<double> pick_val(-1., 1.);
-    std::vector<Triplet> pattern;
-    for (int k = 0; k < 30000; ++k) {
-        const int i = pick(rng), j = pick(rng);
-        pattern.push_back({i, j, 0.});
-        pattern.push_back({j, i, 0.});
-    }
-    CRSMatrix A(n, n, pattern);
-    for (int i = 0; i < n; ++i) // random values on the lower triangle, garbage on the upper one
-        for (int k = A.offset[i]; k < A.offset[i + 1]; ++k)
-            A.val[k] = A.col[k] <= i ? pick_val(rng) : 99.;
-    A.copy_lower_to_upper();
-
-    const CRSMatrix At = A.transpose();
-    CHECK(At.offset == A.offset);
-    CHECK(At.col == A.col);
-    CHECK(At.val == A.val);
-}

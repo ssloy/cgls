@@ -21,6 +21,7 @@ namespace cgls {
             double val;
         };
 
+        // In C++23 RowIterator can go: row(i) can return std::views::zip over std::span views of col and val
         struct RowIterator { // forward iterator over the entries of one row
             using iterator_concept = std::forward_iterator_tag;
             using iterator_category = std::input_iterator_tag; // *it returns a value, not a reference => read-only
@@ -118,22 +119,6 @@ namespace cgls {
 
         void set_zero() { // zero all the values, keep the sparsity pattern
             std::ranges::fill(val, 0.);
-        }
-
-        // Fill the strict upper triangle from the lower one: A(j, i) = A(i, j) for every stored (i, j) with j < i.
-        void copy_lower_to_upper() {
-            assert(nrows == ncols && "copy_lower_to_upper: the matrix must be square");
-            // Visiting the rows i in increasing order meets the lower entries (i, j) of each column j in increasing i,
-            // which is the order of their mirrors (j, i) in row j: one cursor per row finds the mirrors without searching.
-            std::vector<int> next(nrows); // next upper entry of each row
-            for (int j = 0; j < nrows; ++j)
-                next[j] = static_cast<int>(std::upper_bound(col.begin() + offset[j], col.begin() + offset[j + 1], j) - col.begin());
-            for (int i = 0; i < nrows; ++i)
-                for (int k = offset[i]; k < offset[i + 1] && col[k] < i; ++k) {
-                    const int j = col[k];
-                    assert(next[j] < offset[j + 1] && col[next[j]] == i && "copy_lower_to_upper: the pattern is not symmetric");
-                    val[next[j]++] = val[k];
-                }
         }
 
         void mult(const std::vector<double> &x, std::vector<double> &y) const { // y = A x
