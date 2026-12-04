@@ -15,7 +15,6 @@
 using cgls::CRSMatrix;
 using cgls::Triplet;
 using Catch::Matchers::WithinAbs;
-using Catch::Matchers::WithinRel;
 
 static_assert(std::forward_iterator<CRSMatrix::RowIterator>);
 static_assert(std::ranges::forward_range<CRSMatrix::Row>);
@@ -134,9 +133,14 @@ TEST_CASE("Matrix-vector product matches a dense reference", "[crs]") {
     std::vector<double> x(ncols);
     for (double &xi : x) xi = pick_val(rng);
 
-    // Reference: y = A x computed straight from the triplets.
-    std::vector<double> expected(nrows, 0.);
-    for (const Triplet &t : T) expected[t.row] += t.val * x[t.col];
+    // Reference: y = A x computed straight from the triplets, in another order than mult() adds them.
+    // The rounding error of a sum scales with the sum of the magnitudes of its terms, not with the result:
+    // with cancellation, a relative tolerance on the result fails on correct code (e.g. on a CPU that fuses a * b + c).
+    std::vector<double> expected(nrows, 0.), magnitude(nrows, 0.);
+    for (const Triplet &t : T) {
+        expected[t.row] += t.val * x[t.col];
+        magnitude[t.row] += std::abs(t.val * x[t.col]);
+    }
 
     const CRSMatrix A(nrows, ncols, T);
     std::vector<double> y;
@@ -144,8 +148,7 @@ TEST_CASE("Matrix-vector product matches a dense reference", "[crs]") {
     REQUIRE(y.size() == static_cast<std::size_t>(nrows));
     for (int i = 0; i < nrows; ++i) {
         INFO("row " << i);
-        if (expected[i] == 0.) CHECK(y[i] == 0.);
-        else CHECK_THAT(y[i], WithinRel(expected[i], 1e-12));
+        CHECK_THAT(y[i], WithinAbs(expected[i], 1e-14 * magnitude[i])); // exact for the empty rows
     }
 }
 
@@ -280,11 +283,13 @@ TEST_CASE("mult_transpose matches the product with the transpose", "[crs]") {
     A.mult_transpose(x, y);
     std::vector<double> expected;
     A.transpose().mult(x, expected);
+    std::vector<double> magnitude(ncols, 0.); // tolerance scale, as in the mult test
+    for (int i = 0; i < nrows; ++i)
+        for (const auto [j, a] : A.row(i)) magnitude[j] += std::abs(a * x[i]);
     REQUIRE(y.size() == expected.size());
     for (int j = 0; j < ncols; ++j) {
         INFO("column " << j);
-        if (expected[j] == 0.) CHECK(y[j] == 0.);
-        else CHECK_THAT(y[j], WithinRel(expected[j], 1e-12));
+        CHECK_THAT(y[j], WithinAbs(expected[j], 1e-14 * magnitude[j]));
     }
 }
 
