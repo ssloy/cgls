@@ -201,3 +201,82 @@ TEST_CASE("Empty system is trivially solved", "[cg]") {
     CHECK(x.empty());
 }
 
+// ---------------------------------------------------------------- user-defined preconditioners
+
+struct Identity { // M = I: plain, unpreconditioned CG
+    void apply(const std::vector<double> &r, std::vector<double> &z) const { z = r; }
+};
+
+struct Negated { // M = -I: negative definite
+    void apply(const std::vector<double> &r, std::vector<double> &z) const {
+        for (std::size_t i = 0; i < r.size(); ++i) z[i] = -r[i];
+    }
+};
+
+struct ExactLaplacian1D { // M = tridiag(-1, 2, -1) itself, solved exactly by the Thomas algorithm
+    void apply(const std::vector<double> &r, std::vector<double> &z) const {
+        const std::size_t n = r.size();
+        std::vector<double> c(n); // modified super-diagonal
+        double d = 2.;
+        c[0] = -1. / d;
+        z[0] = r[0] / d;
+        for (std::size_t i = 1; i < n; ++i) {
+            d = 2. + c[i - 1];
+            c[i] = -1. / d;
+            z[i] = (r[i] + z[i - 1]) / d;
+        }
+        for (std::size_t i = n - 1; i-- > 0;)
+            z[i] -= c[i] * z[i + 1];
+    }
+};
+
+struct NoApply {};
+
+static_assert(cgls::Preconditioner<cgls::Jacobi>);
+static_assert(cgls::Preconditioner<Identity>);
+static_assert(!cgls::Preconditioner<NoApply>);
+
+TEST_CASE("Default preconditioner is Jacobi", "[cg][precond]") {
+    const CRSMatrix A = laplacian_1d(300);
+    std::vector<double> b(300);
+    for (int i = 0; i < 300; ++i) b[i] = std::cos(0.05 * i);
+    std::vector<double> x1, x2;
+    const auto r1 = cgls::cg(A, b, x1);
+    const auto r2 = cgls::cg(A, b, x2, cgls::Jacobi(A));
+    CHECK(r1.converged());
+    CHECK(r1.iterations == r2.iterations);
+    // not bitwise: with dynamic scheduling, the parallel reductions add their partial sums in a different order on each run
+    for (int i = 0; i < 300; ++i) CHECK_THAT(x1[i], WithinAbs(x2[i], 1e-9));
+}
+
+TEST_CASE("Identity preconditioner gives plain CG", "[cg][precond]") {
+    // On a diagonal matrix with 4 distinct eigenvalues plain CG needs 4 iterations, Jacobi only 1.
+    const CRSMatrix A(4, 4, {{0, 0, 1.}, {1, 1, 2.}, {2, 2, 3.}, {3, 3, 4.}});
+    const std::vector<double> b{1., 1., 1., 1.};
+    std::vector<double> x;
+    const auto res = cgls::cg(A, b, x, Identity{}, {.tol = 1e-12});
+    CHECK(res.converged());
+    CHECK(res.iterations == 4);
+    for (int i = 0; i < 4; ++i) CHECK_THAT(x[i], WithinAbs(1. / (i + 1), 1e-12));
+}
+
+TEST_CASE("Exact preconditioner converges in one iteration", "[cg][precond]") {
+    const int n = 500;
+    const CRSMatrix A = laplacian_1d(n);
+    std::vector<double> b(n);
+    for (int i = 0; i < n; ++i) b[i] = std::sin(0.37 * i * i + 1.);
+    std::vector<double> x;
+    const auto res = cgls::cg(A, b, x, ExactLaplacian1D{}, {.tol = 1e-10});
+    CHECK(res.converged());
+    CHECK(res.iterations == 1);
+    CHECK(rel_residual(A, b, x) <= 1e-10);
+}
+
+TEST_CASE("Non positive definite preconditioner is reported as a breakdown", "[cg][precond]") {
+    const CRSMatrix A = laplacian_1d(10);
+    std::vector<double> x;
+    const auto res = cgls::cg(A, std::vector<double>(10, 1.), x, Negated{});
+    CHECK(res.status == CGStatus::breakdown);
+    CHECK(res.iterations == 0);
+    CHECK(res.residual == 1.); // x stayed at zero
+}
