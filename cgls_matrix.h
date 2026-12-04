@@ -140,9 +140,7 @@ namespace cgls {
             assert(static_cast<int>(x.size()) == ncols);
             assert(&x != &y && "mult: x and y must be different vectors");
             y.resize(nrows);
-#ifdef _OPENMP
 #pragma omp parallel for schedule(static)
-#endif
             for (int i = 0; i < nrows; ++i) {
                 double s = 0;
                 for (const auto [j, a] : row(i))
@@ -175,16 +173,12 @@ namespace cgls {
             // Each row is summed in a dense array, then the touched columns are sorted and copied out.
             const CRSMatrix At = transpose();
             std::vector<std::vector<Entry>> rows(ncols);
-#ifdef _OPENMP
 #pragma omp parallel
-#endif
             {
                 std::vector<double> sum(ncols, 0.);    // dense accumulator for the current row
                 std::vector<bool> used(ncols, false);  // columns touched in the current row
                 std::vector<int> cols;                 // the same, as a list
-#ifdef _OPENMP
 #pragma omp for schedule(dynamic, 64)
-#endif
                 for (int j = 0; j < ncols; ++j) {
                     for (const auto [i, a] : At.row(j))
                         for (const auto [k, c] : row(i)) {

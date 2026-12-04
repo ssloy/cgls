@@ -46,9 +46,7 @@ namespace cgls {
         auto residual = [&]() { // r = b - A x, returns ||r||^2
             A.mult(x, r);
             double rr = 0;
-#ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(+:rr)
-#endif
             for (int i = 0; i < n; ++i) {
                 r[i] = b[i] - r[i];
                 rr += r[i] * r[i];
@@ -58,9 +56,7 @@ namespace cgls {
 
         bool positive_diagonal = true;
         double bb = 0; // ||b||^2
-#ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(&&:positive_diagonal) reduction(+:bb)
-#endif
         for (int i = 0; i < n; ++i) {
             const double d = A(i, i);
             positive_diagonal = positive_diagonal && d > 0; // also catches a missing diagonal entry and NaN
@@ -80,9 +76,7 @@ namespace cgls {
 
         double rr = residual(); // ||r||^2
         double rz = 0;         // r^T M r
-#ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(+:rz)
-#endif
         for (int i = 0; i < n; ++i) {
             p[i] = M[i] * r[i];
             rz += r[i] * p[i];
@@ -95,9 +89,7 @@ namespace cgls {
             }
 
             double pAp = 0; // computing pAp during the product (rather than in a separate loop) is faster on small systems 
-#ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(+:pAp)
-#endif
             for (int i = 0; i < n; ++i) {
                 double s = 0;
                 for (const auto [j, a] : A.row(i))
@@ -112,9 +104,7 @@ namespace cgls {
             const double alpha = rz / pAp;
 
             double rr_new = 0, rz_new = 0;
-#ifdef _OPENMP
 #pragma omp parallel for schedule(static) reduction(+:rr_new, rz_new)
-#endif
             for (int i = 0; i < n; ++i) {
                 x[i] += alpha * p[i];
                 r[i] -= alpha * Ap[i];
@@ -123,9 +113,7 @@ namespace cgls {
             }
 
             const double beta = rz_new / rz;
-#ifdef _OPENMP
 #pragma omp parallel for schedule(static)
-#endif
             for (int i = 0; i < n; ++i)
                 p[i] = M[i] * r[i] + beta * p[i];
 
