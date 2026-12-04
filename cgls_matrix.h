@@ -44,7 +44,19 @@ namespace cgls {
             double val;
         };
 
-        // In C++23 RowIterator can go: row(i) can return std::views::zip over std::span views of col and val
+        // In C++23 RowIterator can be removed (with #include <span>):
+        //
+        //     using Row = std::ranges::zip_view<std::span<const int>, std::span<const double>>;
+        //
+        //     Row row(int i) const {
+        //         assert(i >= 0 && i < nrows);
+        //         const std::size_t k0 = offset[i], k1 = offset[i + 1];
+        //         return std::views::zip(std::span(col).subspan(k0, k1 - k0), std::span(val).subspan(k0, k1 - k0));
+        //     }
+        //
+        // The interface changes, though. The entries become std::tuple<const int &, const double &> instead of Entry,
+        // so structured bindings still work, but e.col, e.val and projections such as &Entry::val do not.
+
         struct RowIterator { // forward iterator over the entries of one row
             using iterator_concept = std::forward_iterator_tag;
             using iterator_category = std::input_iterator_tag; // *it returns a value, not a reference => read-only
