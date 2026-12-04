@@ -125,7 +125,8 @@ namespace cgls {
             assert(static_cast<int>(x.size()) == ncols);
             assert(&x != &y && "mult: x and y must be different vectors");
             y.resize(nrows);
-#pragma omp parallel for schedule(static)
+            // dynamic: on hybrid CPUs a static split leaves the fast cores waiting for the slow ones
+#pragma omp parallel for schedule(dynamic, 512)
             for (int i = 0; i < nrows; ++i) {
                 double s = 0;
                 for (const auto [j, a] : row(i))

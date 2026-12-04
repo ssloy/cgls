@@ -92,7 +92,8 @@ namespace cgls {
             }
 
             double pAp = 0; // computing pAp during the product (rather than in a separate loop) is faster on small systems 
-#pragma omp parallel for schedule(static) reduction(+:pAp)
+            // dynamic: on hybrid CPUs a static split leaves the fast cores waiting for the slow ones
+#pragma omp parallel for schedule(dynamic, 512) reduction(+:pAp)
             for (int i = 0; i < n; ++i) {
                 double s = 0;
                 for (const auto [j, a] : A.row(i))
