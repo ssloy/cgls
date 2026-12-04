@@ -172,6 +172,49 @@ TEST_CASE("add and set_zero refill the values of a fixed pattern", "[crs]") {
     CHECK(A.find(0, 2) >= 0);
 }
 
+TEST_CASE("PatternBuilder drops repeats and sorts each row", "[crs][pattern]") {
+    cgls::PatternBuilder P(3, 4);
+    P.add(0, 3);
+    P.add(0, 1);
+    P.add(0, 3); // repeat
+    P.add(2, 2);
+    P.add(2, 0);
+    P.add(2, 2); // repeat
+    const CRSMatrix A(P);
+    CHECK(A.nrows == 3);
+    CHECK(A.ncols == 4);
+    CHECK(A.offset == std::vector<int>{0, 2, 2, 4}); // row 1 is empty
+    CHECK(A.col == std::vector<int>{1, 3, 0, 2});
+    CHECK(A.val == std::vector<double>{0., 0., 0., 0.});
+}
+
+TEST_CASE("PatternBuilder matches construction from zero triplets", "[crs][pattern]") {
+    // A symmetric pattern where every position is added many times, as when each element adds its own pairs.
+    // Rows 0, 7, 14, ... are left out entirely, so they stay empty.
+    const int n = 3000;
+    std::mt19937 rng(31);
+    std::uniform_int_distribution<int> pick(0, n - 1), offset(-6, 6);
+    cgls::PatternBuilder P(n, n);
+    std::vector<Triplet> T;
+    for (int e = 0; e < 60000; ++e) {
+        const int i = pick(rng), j = std::clamp(i + offset(rng), 0, n - 1);
+        if (i % 7 == 0 || j % 7 == 0) continue;
+        P.add(i, j);
+        P.add(j, i);
+        T.push_back({i, j, 0.});
+        T.push_back({j, i, 0.});
+    }
+    const CRSMatrix expected(n, n, T);
+    const CRSMatrix A(P);
+    REQUIRE(expected.nnz() < static_cast<int>(T.size()) / 2); // repeats were actually exercised
+    CHECK(A.nrows == n);
+    CHECK(A.ncols == n);
+    CHECK(A.offset == expected.offset);
+    CHECK(A.col == expected.col);
+    CHECK(A.val == expected.val);
+    CHECK(A.row(0).empty());
+}
+
 TEST_CASE("transpose swaps rows and columns", "[crs]") {
     // [ 1 0 2 ]
     // [ 0 3 0 ]

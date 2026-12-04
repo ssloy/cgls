@@ -16,6 +16,28 @@ namespace cgls {
         double val;
     };
 
+    // Collects a sparsity pattern one (i, j) position at a time; CRSMatrix(pattern) turns it into a matrix of zeros.
+    // Repeated positions are dropped as they come, so memory stays proportional to the number of distinct positions.
+    // This beats a vector of zero triplets when each position is added many times, e.g. once per element that touches it (cf volume meshes).
+    // add() scans row i, so it is meant for short rows (tens of entries).
+    struct PatternBuilder {
+        int nrows = 0;
+        int ncols = 0;
+        std::vector<std::vector<int>> rows; // distinct columns of each row, in insertion order
+
+        PatternBuilder(int nrows, int ncols) : nrows(nrows), ncols(ncols), rows(nrows) {
+            assert(nrows >= 0 && ncols >= 0);
+        }
+
+        void add(int i, int j) { // put (i, j) in the pattern; does nothing if it is already there
+            assert(i >= 0 && i < nrows && "PatternBuilder::add: row index out of range");
+            assert(j >= 0 && j < ncols && "PatternBuilder::add: column index out of range");
+            std::vector<int> &r = rows[i];
+            if (std::ranges::find(r, j) == r.end())
+                r.push_back(j);
+        }
+    };
+
     struct CRSMatrix {
         struct Entry { // one stored coefficient, as yielded by iterating over a row
             int col;
@@ -88,6 +110,21 @@ namespace cgls {
                         val.push_back(e->val);
                     }
                     offset[i + 1] = static_cast<int>(col.size());
+                }
+            }
+
+        // Build the pattern collected by a PatternBuilder, with all values zero.
+        explicit CRSMatrix(const PatternBuilder &pattern)
+            : nrows(pattern.nrows), ncols(pattern.ncols), offset(pattern.nrows + 1, 0) {
+                for (int i = 0; i < nrows; ++i)
+                    offset[i + 1] = offset[i] + static_cast<int>(pattern.rows[i].size());
+                col.resize(offset[nrows]);
+                val.assign(offset[nrows], 0.);
+#pragma omp parallel for schedule(static)
+                for (int i = 0; i < nrows; ++i) {
+                    const auto first = col.begin() + offset[i], last = col.begin() + offset[i + 1];
+                    std::ranges::copy(pattern.rows[i], first);
+                    std::ranges::sort(first, last);
                 }
             }
 
