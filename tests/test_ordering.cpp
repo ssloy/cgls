@@ -133,3 +133,4 @@ TEST_CASE("permute by the identity, and by p then p^-1, gives the matrix back", 
     CHECK(R.col == A.col);
     CHECK(R.val == A.val);
 }
+

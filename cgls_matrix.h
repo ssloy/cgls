@@ -186,15 +186,6 @@ namespace cgls {
             }
         }
 
-        void mult_transpose(const std::vector<double> &x, std::vector<double> &y) const { // y = A^T x (single-threaded)
-            assert(static_cast<int>(x.size()) == nrows);
-            assert(&x != &y && "mult_transpose: x and y must be different vectors");
-            y.assign(ncols, 0.);
-            for (int i = 0; i < nrows; ++i)
-                for (const auto [j, a] : row(i))
-                    y[j] += a * x[i];
-        }
-
         CRSMatrix transpose() const { // counting sort of the entries by column: it is better than creating triplets and relying on the counting sort in the constructor
             CRSMatrix T;
             T.nrows = ncols;
@@ -217,53 +208,6 @@ namespace cgls {
                     ++next[j];
                 }
             return T;
-        }
-
-        CRSMatrix gram() const {
-            // Build A^T A one row at a time. Row j of A^T A is the sum, over the entries a_ij in column j of A, of a_ij times row i of A.
-            // Those entries are row j of A^T, which is why it calls transpose() first.
-            // Each row is summed in a dense array, then the touched columns are sorted and copied out.
-            const CRSMatrix At = transpose();
-            std::vector<std::vector<Entry>> rows(ncols);
-#pragma omp parallel
-            {
-                std::vector<double> sum(ncols, 0.);    // dense accumulator for the current row
-                std::vector<bool> used(ncols, false);  // columns touched in the current row
-                std::vector<int> cols;                 // the same, as a list
-#pragma omp for schedule(dynamic, 64)
-                for (int j = 0; j < ncols; ++j) {
-                    for (const auto [i, a] : At.row(j))
-                        for (const auto [k, c] : row(i)) {
-                            if (!used[k]) {
-                                used[k] = true;
-                                cols.push_back(k);
-                            }
-                            sum[k] += a * c;
-                        }
-                    std::ranges::sort(cols);
-                    rows[j].reserve(cols.size());
-                    for (int k : cols) {
-                        rows[j].push_back({k, sum[k]});
-                        sum[k] = 0.;
-                        used[k] = false;
-                    }
-                    cols.clear();
-                }
-            }
-
-            CRSMatrix N;
-            N.nrows = N.ncols = ncols;
-            N.offset.assign(ncols + 1, 0);
-            for (int j = 0; j < ncols; ++j)
-                N.offset[j + 1] = N.offset[j] + static_cast<int>(rows[j].size());
-            N.col.reserve(N.offset[ncols]);
-            N.val.reserve(N.offset[ncols]);
-            for (const auto &r : rows)
-                for (const auto &[k, v] : r) {
-                    N.col.push_back(k);
-                    N.val.push_back(v);
-                }
-            return N;
         }
     };
 

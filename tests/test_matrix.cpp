@@ -267,94 +267,6 @@ TEST_CASE("transpose matches construction from swapped triplets", "[crs]") {
     CHECK(At.row(ncols - 1).empty());
 }
 
-TEST_CASE("mult_transpose matches the product with the transpose", "[crs]") {
-    const int nrows = 3000, ncols = 2000;
-    std::mt19937 rng(7);
-    std::uniform_int_distribution<int> pick_col(0, ncols - 1);
-    std::uniform_real_distribution<double> pick_val(-1., 1.);
-    std::vector<Triplet> T;
-    for (int i = 0; i < nrows; ++i)
-        for (int k = 0; k < 5; ++k) T.push_back({i, pick_col(rng), pick_val(rng)});
-    const CRSMatrix A(nrows, ncols, T);
-    std::vector<double> x(nrows);
-    for (double &xi : x) xi = pick_val(rng);
-
-    std::vector<double> y{1., 2., 3.}; // wrong size and stale content
-    A.mult_transpose(x, y);
-    std::vector<double> expected;
-    A.transpose().mult(x, expected);
-    std::vector<double> magnitude(ncols, 0.); // tolerance scale, as in the mult test
-    for (int i = 0; i < nrows; ++i)
-        for (const auto [j, a] : A.row(i)) magnitude[j] += std::abs(a * x[i]);
-    REQUIRE(y.size() == expected.size());
-    for (int j = 0; j < ncols; ++j) {
-        INFO("column " << j);
-        CHECK_THAT(y[j], WithinAbs(expected[j], 1e-14 * magnitude[j]));
-    }
-}
-
-TEST_CASE("gram matches a dense A^T A", "[crs]") {
-    const int nrows = 40, ncols = 12;
-    std::mt19937 rng(3);
-    std::uniform_int_distribution<int> pick_col(0, ncols - 1);
-    std::uniform_real_distribution<double> pick_val(-1., 1.);
-    std::vector<Triplet> T;
-    std::vector<std::vector<double>> dense(nrows, std::vector<double>(ncols, 0.));
-    for (int i = 0; i < nrows; ++i)
-        for (int k = 0; k < 3; ++k) {
-            const Triplet t{i, pick_col(rng), pick_val(rng)};
-            T.push_back(t);
-            dense[t.row][t.col] += t.val;
-        }
-    const CRSMatrix N = CRSMatrix(nrows, ncols, T).gram();
-    REQUIRE(N.nrows == ncols);
-    REQUIRE(N.ncols == ncols);
-    for (int j = 0; j < ncols; ++j)
-        for (int k = 0; k < ncols; ++k) {
-            double expected = 0.;
-            for (int i = 0; i < nrows; ++i) expected += dense[i][j] * dense[i][k];
-            INFO("entry (" << j << ", " << k << ")");
-            CHECK_THAT(N(j, k), WithinAbs(expected, 1e-12));
-            CHECK((N.find(j, k) >= 0) == (N.find(k, j) >= 0)); // symmetric pattern
-        }
-}
-
-TEST_CASE("gram matches the sum of row outer products on a large matrix", "[crs]") {
-    // Large enough to run multithreaded. Every fourth row is empty, and so are columns 1000..1099 and the last one.
-    // Integer values keep every sum exact whatever the order it is added in, so the values must match bitwise.
-    const int nrows = 8000, ncols = 2500;
-    std::mt19937 rng(9);
-    std::uniform_int_distribution<int> pick_col(0, ncols - 2);
-    std::uniform_int_distribution<int> pick_val(-3, 3);
-    std::vector<Triplet> T;
-    for (int i = 0; i < nrows; ++i) {
-        if (i % 4 == 0) continue;
-        for (int k = 0; k < 6;) {
-            const int j = pick_col(rng);
-            if (j >= 1000 && j < 1100) continue;
-            T.push_back({i, j, static_cast<double>(pick_val(rng))});
-            ++k;
-        }
-    }
-    const CRSMatrix A(nrows, ncols, T);
-
-    // Reference: A^T A as the sum over the rows a_i of the outer products a_i^T a_i, assembled from triplets.
-    std::vector<Triplet> outer;
-    for (int i = 0; i < nrows; ++i)
-        for (const auto [j, a] : A.row(i))
-            for (const auto [k, c] : A.row(i)) outer.push_back({j, k, a * c});
-    const CRSMatrix expected(ncols, ncols, outer);
-
-    const CRSMatrix N = A.gram();
-    CHECK(N.nrows == ncols);
-    CHECK(N.ncols == ncols);
-    CHECK(N.offset == expected.offset);
-    CHECK(N.col == expected.col);
-    CHECK(N.val == expected.val);
-    CHECK(N.row(1050).empty()); // an empty column of A gives an empty row of A^T A
-    CHECK(N.row(ncols - 1).empty());
-}
-
 TEST_CASE("Construction from many shuffled triplets with duplicates", "[crs]") {
     const int nrows = 3000, ncols = 2000;
     std::mt19937 rng(13);
@@ -380,3 +292,4 @@ TEST_CASE("Construction from many shuffled triplets with duplicates", "[crs]") {
         }
     CHECK(same);
 }
+
