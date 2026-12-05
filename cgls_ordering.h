@@ -95,7 +95,7 @@ namespace cgls {
         return perm;
     }
 
-    // B = P A P^T, i.e. B(i, j) = A(perm[i], perm[j]); perm must hold each of 0, ..., n-1 exactly once.
+    // build B = P A P^T, i.e. B(i, j) = A(perm[i], perm[j]). Convention: perm[new] = old
     inline CRSMatrix permute(const CRSMatrix &A, const std::vector<int> &perm) {
         const int n = A.nrows;
         assert(n == A.ncols && "permute: the matrix must be square");
@@ -107,7 +107,7 @@ namespace cgls {
             inv[perm[i]] = i;
         }
 
-        // row i of B is row perm[i] of A, with the same number of entries
+        // prepare B: each row i of B is row perm[i] of A, with the same number of entries (not the same order)
         CRSMatrix B;
         B.nrows = B.ncols = n;
         B.offset.assign(n + 1, 0);
@@ -117,7 +117,11 @@ namespace cgls {
         B.col.resize(A.nnz());
         B.val.resize(A.nnz());
 
-        // its columns are renamed by inv, which unsorts them: sort each row in a buffer, then copy it into B
+        // columns of B are renamed by inv, which unsorts them: sort each row in a buffer, then copy it into B
+        // in c++23 the buffer can be removed (with #include <span>): fill row i of B directly, then sort col and val together:
+        //   const int k0 = B.offset[i], k1 = B.offset[i + 1];
+        //   auto row = std::views::zip(std::span(B.col).subspan(k0, k1 - k0), std::span(B.val).subspan(k0, k1 - k0));
+        //   std::ranges::sort(row, {}, [](const auto &e) { return std::get<0>(e); });
 #pragma omp parallel
         {
             std::vector<CRSMatrix::Entry> row; // one buffer per thread
