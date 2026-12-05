@@ -5,71 +5,91 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <numeric>
+#include <ranges>
 #include <vector>
 
 namespace cgls {
 
-    // RCM ordering of the graph of a structurally symmetric matrix: perm[new] = old.
-    // Each connected component starts from a pseudo-peripheral vertex (repeated BFS to the farthest, lowest-degree vertex),
-    // then is numbered breadth first, visiting neighbours by increasing degree; the whole order is finally reversed.
-    // A pattern that is not symmetric still gives a valid permutation, but the search follows the stored entries of each
-    // row only, so the ordering is poorer: order the pattern of A + A^T instead.
+    // Reverse Cuthill-McKee ordering of the graph of a structurally symmetric matrix: perm[new] = old.
+    // It is built for (structurally) symmetric matrices; a non-symmetric pattern still gives a valid permutation, but the ordering is poorer: order the pattern of A + A^T instead.
     inline std::vector<int> rcm_ordering(const CRSMatrix &A) {
         assert(A.nrows == A.ncols && "rcm_ordering: the matrix must be square");
         const int n = A.nrows;
-        auto degree = [&](int v) { return A.row(v).size(); };
+        auto degree = [&A](int v) { return A.row(v).size(); };
 
-        std::vector<int> perm;
+        std::vector<int> perm;                // Cuthill-McKee order (reversed at the end), also the queue of its BFS
         perm.reserve(n);
-        std::vector<int> level(n, -1);  // BFS level while searching for a start vertex
-        std::vector<bool> numbered(n, false);
-        std::vector<int> nbr;
+        std::vector<bool> numbered(n, false); // already in perm
+        std::vector<int> dist(n, -1);         // distance from the start of the current search, -1 outside it
+        std::vector<int> comp;                // vertices reached by the current search, in BFS order, i.e. by increasing dist
 
-        auto bfs_levels = [&](int s, std::vector<int> &visited) { // returns the last level; visited lists the component
-            visited.assign(1, s);
-            level[s] = 0;
-            for (std::size_t h = 0; h < visited.size(); ++h)
-                for (const auto [j, a] : A.row(visited[h]))
-                    if (level[j] < 0 && !numbered[j]) { // numbered vertices are reachable only through a non-symmetric entry
-                        level[j] = level[visited[h]] + 1;
-                        visited.push_back(j);
+        // BFS from s over the vertices not yet in the permutation (not numbered).
+        // The function fills comp and dist, and returns the eccentricity of the source s.
+        // (A vertex's eccentricity is its distance to the farthest vertex)
+        auto bfs = [&A, &comp, &dist, &numbered](int s) {
+            for (int v : comp) dist[v] = -1; // forget the previous search
+            comp.assign(1, s);
+            dist[s] = 0;
+            for (std::size_t h = 0; h < comp.size(); ++h) // /!\ comp is growing
+                for (const auto [j, a] : A.row(comp[h]))
+                    if (dist[j] < 0 && !numbered[j]) { // numbered vertices are reachable only through a non-symmetric entry
+                        dist[j] = dist[comp[h]] + 1;
+                        comp.push_back(j);
                     }
-            return level[visited.back()];
+            return dist[comp.back()];
         };
 
-        // seed advances only once it is numbered: with a non-symmetric pattern, the vertices numbered from it may not include it
-        for (int seed = 0; seed < n;) {
-            if (numbered[seed]) {
-                ++seed;
-                continue;
-            }
-            // pseudo-peripheral start vertex
-            int s = seed, ecc = -1;
-            std::vector<int> comp;
-            for (int iter = 0; iter < 8; ++iter) {
-                const int e = bfs_levels(s, comp);
-                int next = s;
-                for (int v : comp) // lowest-degree vertex of the last level
-                    if (level[v] == e && (next == s || degree(v) < degree(next))) next = v;
-                for (int v : comp) level[v] = -1;
-                if (e <= ecc) break;
+        // A peripheral vertex is one with the largest eccentricity.
+        // Finding a truly peripheral vertex is expensive: you'd need a BFS from every vertex.
+        // => we are looking for a cheap approximation (George-Liu). Here is the algorithm:
+        // 1. Start anywhere, call it s.
+        // 2. Do a BFS
+        // 3. Jump to the far end, deepest leaves of the BFS tree. Take the one leaf with the lowest degree, call it x.
+        // 4. Is x better? Search from it. The key fact: x's eccentricity is at least as large as s's.
+        //    Each search can only keep or increase the eccentricity (at least for a symmetric pattern).
+        auto pseudo_peripheral = [&bfs, &comp, &dist, &degree](int s) {
+            const int max_searches = 8;
+            for (int search = 0, ecc = -1; search < max_searches; ++search) {
+                const int e = bfs(s);
+                if (e <= ecc) break; // For a symmetric pattern, eccentricity is monotone. Less-than here is to catch a non-symmetric pattern.
                 ecc = e;
-                s = next;
+                // comp is computed by the BFS, thus its entries are laid in increasing distance order.
+                // => comp[ last_level .. comp.end() ) has distance e from s.
+                const auto last_level = std::ranges::partition_point(comp, [&dist, e](int v) { return dist[v] < e; });
+                s = std::ranges::min(std::ranges::subrange(last_level, comp.end()), {}, degree); // tie-break by lowest degree
             }
-            // Cuthill-McKee from s
-            const std::size_t first = perm.size();
+            return s;
+        };
+
+        // Give new numbers to every vertex reachable from s, in BFS order.
+        // Each vertex's new neighbours get consecutive numbers, lowest degree first.
+        // N.B. perm is both the result and the queue:
+        //   perm holds earlier components, this call appends after them.
+        //   At any moment during the call:
+        //     * perm[0 .. h) is processsed.
+        //     * perm[h .. end) is the queue: numbered, neighbours not yet looked at.
+        auto number_from = [&A, &perm, &numbered, &degree](int s) {
+            std::size_t h = perm.size();
             perm.push_back(s);
             numbered[s] = true;
-            for (std::size_t h = first; h < perm.size(); ++h) {
-                nbr.clear();
+            for (; h < perm.size(); ++h) {
+                const std::size_t added = perm.size();
                 for (const auto [j, a] : A.row(perm[h]))
                     if (!numbered[j]) {
                         numbered[j] = true;
-                        nbr.push_back(j);
+                        perm.push_back(j);
                     }
-                std::ranges::sort(nbr, {}, degree);
-                perm.insert(perm.end(), nbr.begin(), nbr.end());
+                std::ranges::sort(perm.begin() + added, perm.end(), {}, degree);
             }
+        };
+
+        // seed advances only once it is numbered: with a non-symmetric pattern, the vertices numbered from pseudo_peripheral(seed) may not include seed
+        for (int seed = 0; seed < n;) {
+            if (numbered[seed])
+                ++seed;
+            else
+                number_from(pseudo_peripheral(seed));
         }
         std::ranges::reverse(perm);
         return perm;
@@ -77,31 +97,41 @@ namespace cgls {
 
     // B = P A P^T, i.e. B(i, j) = A(perm[i], perm[j]); perm must hold each of 0, ..., n-1 exactly once.
     inline CRSMatrix permute(const CRSMatrix &A, const std::vector<int> &perm) {
-        assert(A.nrows == A.ncols && "permute: the matrix must be square");
-        assert(static_cast<int>(perm.size()) == A.nrows && "permute: perm has the wrong size");
         const int n = A.nrows;
-        std::vector<int> inv(n, -1);
+        assert(n == A.ncols && "permute: the matrix must be square");
+        assert(static_cast<int>(perm.size()) == n && "permute: perm has the wrong size");
+
+        std::vector<int> inv(n, -1); // inv[old] = new, the inverse of perm
         for (int i = 0; i < n; ++i) {
             assert(perm[i] >= 0 && perm[i] < n && inv[perm[i]] < 0 && "permute: perm is not a permutation");
             inv[perm[i]] = i;
         }
+
+        // row i of B is row perm[i] of A, with the same number of entries
         CRSMatrix B;
         B.nrows = B.ncols = n;
         B.offset.assign(n + 1, 0);
-        for (int i = 0; i < n; ++i) B.offset[i + 1] = B.offset[i] + static_cast<int>(A.row(perm[i]).size());
+        for (int i = 0; i < n; ++i)
+            B.offset[i + 1] = static_cast<int>(A.row(perm[i]).size());
+        std::partial_sum(B.offset.begin(), B.offset.end(), B.offset.begin());
         B.col.resize(A.nnz());
         B.val.resize(A.nnz());
+
+        // its columns are renamed by inv, which unsorts them: sort each row in a buffer, then copy it into B
 #pragma omp parallel
         {
-            std::vector<CRSMatrix::Entry> row;
+            std::vector<CRSMatrix::Entry> row; // one buffer per thread
 #pragma omp for schedule(static)
             for (int i = 0; i < n; ++i) {
                 row.clear();
-                for (const auto [j, a] : A.row(perm[i])) row.push_back({inv[j], a});
+                for (const auto [j, a] : A.row(perm[i]))
+                    row.push_back({inv[j], a});
                 std::ranges::sort(row, {}, &CRSMatrix::Entry::col);
-                for (std::size_t k = 0; k < row.size(); ++k) {
-                    B.col[B.offset[i] + k] = row[k].col;
-                    B.val[B.offset[i] + k] = row[k].val;
+                int k = B.offset[i];
+                for (const auto &[j, a] : row) {
+                    B.col[k] = j;
+                    B.val[k] = a;
+                    ++k;
                 }
             }
         }
