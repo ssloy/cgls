@@ -27,6 +27,7 @@ namespace cgls {
             for (int i = 0; i < A.nrows; ++i) {
                 const double d = A(i, i);
                 // a non-positive or missing diagonal entry makes M indefinite: NaN poisons r^T z, so cg reports a breakdown
+                // (d = +inf passes the test and gives 0: that unknown is silently left out of the preconditioner)
                 inv_diag[i] = d > 0 ? 1 / d : std::numeric_limits<double>::quiet_NaN();
             }
         }
@@ -68,15 +69,52 @@ namespace cgls {
     //      The diagonal is always in L, even if A doesn't store it. The code adds it so every row ends with its diagonal.
     //      A missing diagonal then becomes a zero pivot and the factorization reports a breakdown.
 
+    // Failures and NaN:
+    //  * A pivot a_ii - sum_j L_ij^2 that is not positive stops the factorization. It is zero with a missing diagonal;
+    //    negative when A is not positive definite, or even for an SPD A (not an M-matrix) once the fill-in is dropped;
+    //    NaN when A holds a NaN or an inf off the diagonal. Every value of L is then set to NaN, the rows already
+    //    factored included, and the failing row is not recorded.
+    //  * apply() then fills z with NaN, so cg's first test r^T z > 0 fails: cg returns breakdown after 0 iterations,
+    //    with x unchanged. It goes unnoticed when cg never tests r^T z: for b = 0 cg returns before applying M, and when
+    //    the initial guess already meets the tolerance it skips the loop. Both report converged.
+    //  * Only the sign of a pivot is tested. A tiny positive pivot is accepted and makes M^-1 huge in that direction,
+    //    and a_ii = +inf passes (L_ii = inf: that unknown is silently decoupled). Jacobi behaves the same way.
+    //  * Only the lower triangle of A is read: a non-symmetric A is not detected, its upper triangle is simply ignored.
+
     struct IC0 {
         CRSMatrix L; // lower triangular, every row ends with its diagonal entry
 
         explicit IC0(const CRSMatrix &A) {
+            copy_lower_triangle(A); // L = the lower triangle of A, diagonal always stored
+            factor();               // overwrite those values with the factor, in place
+        }
+
+        // z = (L L^T)^-1 r. r and z may be the same vector: r_i is read before z_i is written.
+        void apply(const std::vector<double> &r, std::vector<double> &z) const {
+            const int n = L.nrows;
+            assert(static_cast<int>(r.size()) == n && static_cast<int>(z.size()) == n);
+            for (int i = 0; i < n; ++i) { // forward substitution L y = r, y stored in z: row by row
+                const int d = L.offset[i + 1] - 1;
+                double s = r[i];
+                for (int k = L.offset[i]; k < d; ++k)
+                    s -= L.val[k] * z[L.col[k]];
+                z[i] = s / L.val[d];
+            }
+            for (int i = n - 1; i >= 0; --i) { // backward substitution L^T z = y: row i of L is column i of L^T
+                const int d = L.offset[i + 1] - 1;
+                z[i] /= L.val[d];             // z_i is final: every later z_m has already removed its L_mi z_m
+                for (int k = L.offset[i]; k < d; ++k)
+                    z[L.col[k]] -= L.val[k] * z[i];
+            }
+        }
+
+    private:
+        // Sets L to the lower triangle of A: the pattern and the values. Row i holds the entries of A left of the diagonal,
+        // then the diagonal itself, stored even if A lacks it (with the value 0: its pivot is then 0, a breakdown).
+        // factor() relies on these values: it overwrites each a_ij with L_ij, in place.
+        void copy_lower_triangle(const CRSMatrix &A) {
             assert(A.nrows == A.ncols && "IC0: the matrix must be square");
             const int n = A.nrows;
-
-            // pattern: the entries of row i of A left of the diagonal, then the diagonal itself
-            // (stored even if A lacks it: its pivot is then 0, a breakdown)
             L.nrows = L.ncols = n;
             L.offset.assign(n + 1, 0);
             for (int i = 0; i < n; ++i)
@@ -98,29 +136,8 @@ namespace cgls {
                 L.col[k] = i;
                 L.val[k] = diag;
             }
-
-            factor();
         }
 
-        void apply(const std::vector<double> &r, std::vector<double> &z) const {
-            const int n = L.nrows;
-            assert(static_cast<int>(r.size()) == n && static_cast<int>(z.size()) == n);
-            for (int i = 0; i < n; ++i) { // forward substitution L y = r, y stored in z: row by row
-                const int d = L.offset[i + 1] - 1;
-                double s = r[i];
-                for (int k = L.offset[i]; k < d; ++k)
-                    s -= L.val[k] * z[L.col[k]];
-                z[i] = s / L.val[d];
-            }
-            for (int i = n - 1; i >= 0; --i) { // backward substitution L^T z = y: row i of L is column i of L^T
-                const int d = L.offset[i + 1] - 1;
-                z[i] /= L.val[d];             // z_i is final: every later z_m has already removed its L_mi z_m
-                for (int k = L.offset[i]; k < d; ++k)
-                    z[L.col[k]] -= L.val[k] * z[i];
-            }
-        }
-
-    private:
         // Overwrites the values of A copied into L with the factor, row by row: row i only needs the rows k < i, already final.
         void factor() {
             for (int i = 0; i < L.nrows; ++i) {
@@ -139,12 +156,13 @@ namespace cgls {
                         else
                             s += L.val[p++] * L.val[q++];
                     }
-                    L.val[e] = (L.val[e] - s) / L.val[kd];
+                    L.val[e] = (L.val[e] - s) / L.val[kd]; // L_kk > 0: row k passed its pivot test, or factor() would have stopped
                 }
                 double pivot = L.val[d];
                 for (int e = L.offset[i]; e < d; ++e)
                     pivot -= L.val[e] * L.val[e];
-                if (!(pivot > 0)) { // also catches NaN
+                if (!(pivot > 0)) { // written this way to also catch NaN, which fails every comparison
+                    // no real square root: poison the whole factor (see "Failures and NaN" above)
                     std::ranges::fill(L.val, std::numeric_limits<double>::quiet_NaN());
                     return;
                 }
