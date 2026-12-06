@@ -53,7 +53,7 @@ namespace cgls {
     // A =  4 -1 -1  0  Cholesky L =  2.00  0.00  0.00 0.00
     //     -1  4  0 -1               -0.50  1.94  0.00 0.00
     //     -1  0  4 -1               -0.50 -0.13  1.93 0.00
-    //      0 -1 -1  4                0.00 -0.52 -0.55 1.85    
+    //      0 -1 -1  4                0.00 -0.52 -0.55 1.85
     // In this case, L L^T - A = 0 (well obviously).
 
     // Incomplete Cholesky gives          Then the result,
@@ -67,16 +67,17 @@ namespace cgls {
 
     // N.B. L of IC(0) has the pattern of A's lower triangle, diagonal included, so L and L^T cover exactly A's pattern.
     //      The diagonal is always in L, even if A doesn't store it. The code adds it so every row ends with its diagonal.
-    //      A missing diagonal then becomes a zero pivot and the factorization reports a breakdown.
+    //      A missing diagonal then gives a pivot <= 0 (zero, or negative if the row has entries left of the diagonal),
+    //      and the factorization reports a breakdown.
 
     // Failures and NaN:
-    //  * A pivot a_ii - sum_j L_ij^2 that is not positive stops the factorization. It is zero with a missing diagonal;
+    //  * A pivot a_ii - sum_j L_ij^2 that is not positive stops the factorization. It is <= 0 with a missing diagonal;
     //    negative when A is not positive definite, or even for an SPD A (not an M-matrix) once the fill-in is dropped;
-    //    NaN when A holds a NaN or an inf off the diagonal. Every value of L is then set to NaN, the rows already
-    //    factored included, and the failing row is not recorded.
+    //    NaN when A holds a NaN, -inf when it holds an inf off the diagonal. Every value of L is then set to NaN, the rows
+    //    already factored included, and the failing row is not recorded.
     //  * apply() then fills z with NaN, so cg's first test r^T z > 0 fails: cg returns breakdown after 0 iterations,
     //    with x unchanged. It goes unnoticed when cg never tests r^T z: for b = 0 cg returns before applying M, and when
-    //    the initial guess already meets the tolerance it skips the loop. Both report converged.
+    //    the initial guess already meets the tolerance it skips the loop. Both cases (hopefully) report "converged".
     //  * Only the sign of a pivot is tested. A tiny positive pivot is accepted and makes M^-1 huge in that direction,
     //    and a_ii = +inf passes (L_ii = inf: that unknown is silently decoupled). Jacobi behaves the same way.
     //  * Only the lower triangle of A is read. A non-symmetric A is caught by an assert in debug builds; in release
@@ -103,7 +104,7 @@ namespace cgls {
             }
             for (int i = n - 1; i >= 0; --i) { // backward substitution L^T z = y: row i of L is column i of L^T
                 const int d = L.offset[i + 1] - 1;
-                z[i] /= L.val[d];             // z_i is final: every later z_m has already removed its L_mi z_m
+                z[i] /= L.val[d];             // z_i is final: every later row m has already subtracted L_mi z_m from it
                 for (int k = L.offset[i]; k < d; ++k)
                     z[L.col[k]] -= L.val[k] * z[i];
             }
@@ -111,7 +112,7 @@ namespace cgls {
 
     private:
         // Sets L to the lower triangle of A: the pattern and the values. Row i holds the entries of A left of the diagonal,
-        // then the diagonal itself, stored even if A lacks it (with the value 0: its pivot is then 0, a breakdown).
+        // then the diagonal itself, stored even if A lacks it (with the value 0: its pivot is then <= 0, a breakdown).
         // factor() relies on these values: it overwrites each a_ij with L_ij, in place.
         void copy_lower_triangle(const CRSMatrix &A) {
             assert(A.is_symmetric() && "IC0: the matrix must be symmetric");
@@ -119,7 +120,7 @@ namespace cgls {
             // reserve place for the lower triangle
             const int n = A.nrows;
             L.nrows = L.ncols = n;
-            L.offset.assign(n + 1, 0); // actually, we do not need to zero-out 1 to n+1 elements. And moreover, the constructor of L ensures L.offset = {0} in the first place
+            L.offset.assign(n + 1, 0); // actually, we do not need to zero-out the elements 1 to n. And moreover, the constructor of L ensures L.offset = {0} in the first place
             for (int i = 0; i < n; ++i)
                 L.offset[i + 1] = static_cast<int>(std::ranges::count_if(A.row(i), [i](const CRSMatrix::Entry &e) { return e.col < i; })) + 1; // + 1 always reserves a slot for a diagonal entry
             std::partial_sum(L.offset.begin(), L.offset.end(), L.offset.begin());
@@ -139,16 +140,22 @@ namespace cgls {
             }
         }
 
-        // Overwrites the values of A copied into L with the factor, row by row: row i only needs the rows k < i, already final.
+        // factor() overwrites the values of A copied into L: all the work is done in place.
+        // Here is the idea:
+        // First, write A = L L^T entry by entry. For k <= i, and since L is lower triangular (L_kj = 0 for j > k),
+        //     we have a_ik = sum_{j<=k} L_ij L_kj = sum_{j<k} L_ij L_kj + L_ik L_kk
+        // Solving for the one unknown L_ik gives two cases:
+        //     k < i: L_ik = (a_ik - sum_{j<k} L_ij L_kj) / L_kk
+        //     k = i: a_ii = sum_{j<i} L_ij^2 + L_ii^2, so
+        //            L_ii = sqrt(a_ii - sum_{j<i} L_ij^2)
+        // Therefore, computing rows top to bottom, and within a row left to right, everything needed is always already final.
         void factor() {
-            for (int i = 0; i < L.nrows; ++i) {
-                const int d = L.offset[i + 1] - 1; // the diagonal entry of row i
-                for (int e = L.offset[i]; e < d; ++e) { // L_ik, with k = L.col[e] < i
+            for (int i = 0; i < L.nrows; ++i) {         // rows top to bottom
+                const int d = L.offset[i + 1] - 1;      // the diagonal entry of row i, always the last slot
+                for (int e = L.offset[i]; e < d; ++e) { // walk the entries left of the diagonal, left to right
                     const int k = L.col[e];
-                    const int kd = L.offset[k + 1] - 1;
-                    // sum_j L_ij L_kj over j < k: merge row i (its entries before e, all with columns < k)
-                    // with row k (its entries before its diagonal); both are sorted by column
-                    double s = 0;
+                    const int kd = L.offset[k + 1] - 1; // locate L_kk
+                    double s = 0; // sum_j L_ij L_kj over j < k
                     for (int p = L.offset[i], q = L.offset[k]; p < e && q < kd;) {
                         if (L.col[p] < L.col[q])
                             ++p;
