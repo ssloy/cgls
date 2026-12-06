@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 #include <vector>
 #ifdef _OPENMP
@@ -131,18 +132,31 @@ TEST_CASE("IC0 needs far fewer CG iterations than Jacobi on a 2D Laplacian", "[p
     CHECK(diff < 1e-6 * norm(xj)); // same solution
 }
 
-TEST_CASE("IC0 breakdowns are reported by cg", "[precond][ic0]") {
-    // missing diagonal entry: zero pivot
+TEST_CASE("IC0 failures on matrices that are not SPD are reported by cg", "[precond][ic0]") {
+    // missing diagonal entry: pivot <= 0 with a_ii = 0, a breakdown (A is not SPD)
     const CRSMatrix missing(2, 2, {{0, 1, 1.}, {1, 0, 1.}, {1, 1, 1.}});
     const IC0 Mm(missing);
     CHECK(std::isnan(Mm.L(0, 0)));
     std::vector<double> x;
     CHECK(cg(missing, {1., 1.}, x, Mm).status == CGStatus::breakdown);
 
-    // negative pivot: a_11 - L_10^2 = 1 - 4 < 0
+    // negative diagonal entry: a breakdown too
+    const CRSMatrix negative(2, 2, {{0, 0, -1.}, {1, 1, 1.}});
+    CHECK(std::isnan(IC0(negative).L(1, 1)));
+
+    // an inf off the diagonal: L_10 = inf, pivot 2 - inf^2 = -inf, a breakdown (not replaced)
+    const double inf = std::numeric_limits<double>::infinity();
+    const CRSMatrix infinite(2, 2, {{0, 0, 2.}, {0, 1, inf}, {1, 0, inf}, {1, 1, 2.}});
+    const IC0 Minf(infinite);
+    CHECK(std::isnan(Minf.L(1, 1)));
+    CHECK(Minf.pivot_repair_cnt == 0);
+
+    // indefinite A with a positive diagonal: the pivot a_11 - L_10^2 = 1 - 4 < 0 is replaced by a_11,
+    // M = L L^T = [[1, 2], [2, 5]] is SPD, and cg detects the indefinite A itself, through p^T A p < 0
     const CRSMatrix indefinite(2, 2, {{0, 0, 1.}, {0, 1, 2.}, {1, 0, 2.}, {1, 1, 1.}});
     const IC0 Mi(indefinite);
-    CHECK(std::isnan(Mi.L(1, 1)));
+    CHECK(Mi.pivot_repair_cnt == 1);
+    CHECK(Mi.L(1, 1) == 1.);
     x.clear();
     CHECK(cg(indefinite, {1., 1.}, x, Mi).status == CGStatus::breakdown);
 }
@@ -241,9 +255,9 @@ TEST_CASE("Block IC0 with more blocks than rows", "[precond][ic0][blocks]") {
 }
 
 TEST_CASE("A breakdown in one block poisons the whole factor", "[precond][ic0][blocks]") {
-    // two decoupled 2x2 blocks: the first is SPD, the second indefinite (pivot 1 - 4 < 0)
+    // two decoupled 2x2 blocks: the first is SPD, the second has a zero diagonal entry (not SPD: a breakdown)
     const CRSMatrix A(4, 4, {{0, 0, 2.}, {0, 1, 1.}, {1, 0, 1.}, {1, 1, 2.},
-                             {2, 2, 1.}, {2, 3, 2.}, {3, 2, 2.}, {3, 3, 1.}});
+                             {2, 2, 1.}, {2, 3, 2.}, {3, 2, 2.}, {3, 3, 0.}});
     const IC0 M(A, 2);
     REQUIRE(M.block_start == std::vector<int>{0, 2, 4});
     CHECK(std::ranges::all_of(M.L.val, [](double v) { return std::isnan(v); }));
@@ -270,3 +284,77 @@ TEST_CASE("Block IC0 does not depend on the number of threads", "[precond][ic0][
     CHECK(z1 == zn);
 }
 #endif
+
+// ---- pivots replaced on SPD matrices
+
+TEST_CASE("IC0 replaces the failing pivot of Kershaw's SPD matrix", "[precond][ic0][pivots]") {
+    // SPD, but its IC(0) meets a negative pivot (Kershaw 1978)
+    const CRSMatrix K(4, 4, {{0, 0, 3.}, {0, 1, -2.}, {0, 3, 2.}, {1, 0, -2.}, {1, 1, 3.}, {1, 2, -2.},
+                             {2, 1, -2.}, {2, 2, 3.}, {2, 3, -2.}, {3, 0, 2.}, {3, 2, -2.}, {3, 3, 3.}});
+    const IC0 M(K);
+    CHECK(M.pivot_repair_cnt == 1);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(std::isfinite(M.L(i, i)));
+        CHECK(M.L(i, i) > 0.);
+    }
+    // L L^T still matches K on its pattern, except at the diagonal entry whose pivot was replaced
+    const auto LLt = dense_LLt(M.L);
+    int mismatches = 0;
+    for (int i = 0; i < 4; ++i)
+        for (const auto [j, k] : K.row(i))
+            mismatches += std::abs(LLt[i][j] - k) > 1e-12;
+    CHECK(mismatches == 1);
+    std::vector<double> x;
+    CHECK(cg(K, {1., 2., 3., 4.}, x, M).converged());
+}
+
+// bilinear (Q1) elements on an m x m grid of unit cells for the diffusion tensor D = R diag(1, eps) R^T (rotated by
+// theta): SPD, not an M-matrix. With strong anisotropy not aligned with the grid, IC(0) meets negative pivots.
+static CRSMatrix rotated_anisotropic_diffusion(int m, double eps, double theta) {
+    const double ct = std::cos(theta), st = std::sin(theta);
+    const double dxx = ct * ct + eps * st * st, dyy = st * st + eps * ct * ct, dxy = (1 - eps) * ct * st;
+    double K[4][4] = {}; // element matrix, by 2 x 2 Gauss quadrature; nodes (0,0) (1,0) (1,1) (0,1)
+    const double gp[2] = {0.5 - 0.5 / std::sqrt(3.), 0.5 + 0.5 / std::sqrt(3.)};
+    for (double x : gp)
+        for (double y : gp) {
+            const double gx[4] = {-(1 - y), 1 - y, y, -y}, gy[4] = {-(1 - x), -x, x, 1 - x};
+            for (int i = 0; i < 4; ++i)
+                for (int j = i; j < 4; ++j)
+                    K[i][j] += 0.25 * (gx[i] * (dxx * gx[j] + dxy * gy[j]) + gy[i] * (dxy * gx[j] + dyy * gy[j]));
+        }
+    for (int i = 0; i < 4; ++i) // mirror: computed both ways, K_ij and K_ji would differ by rounding, and A would not be
+        for (int j = 0; j < i; ++j) // exactly symmetric (cg and IC0 assert it)
+            K[i][j] = K[j][i];
+    const int nodes = (m + 1) * (m + 1);
+    std::vector<Triplet> T;
+    for (int y = 0; y < m; ++y)
+        for (int x = 0; x < m; ++x) {
+            const int v[4] = {x + (m + 1) * y, x + 1 + (m + 1) * y, x + 1 + (m + 1) * (y + 1), x + (m + 1) * (y + 1)};
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j) T.push_back({v[i], v[j], K[i][j]});
+        }
+    for (int i = 0; i < nodes; ++i) T.push_back({i, i, 1e-6}); // removes the constant null space
+    return CRSMatrix(nodes, nodes, T);
+}
+
+TEST_CASE("IC0 with replaced pivots preconditions a rotated anisotropic diffusion", "[precond][ic0][pivots]") {
+    const CRSMatrix A = rotated_anisotropic_diffusion(60, 1e-2, 0.5236); // 30 degrees
+    std::vector<double> b(A.nrows); // not constant: the constant vector is (almost) in the null space of A
+    for (int i = 0; i < A.nrows; ++i) b[i] = std::sin(i + 1.);
+    const IC0 M(A);
+    CHECK(M.pivot_repair_cnt > 0); // plain IC(0) would break down here
+    std::vector<double> xj, xi, xb;
+    const CGResult rj = cg(A, b, xj, Jacobi(A));
+    const CGResult ri = cg(A, b, xi, M);
+    REQUIRE(rj.converged());
+    REQUIRE(ri.converged());
+    CHECK(5 * ri.iterations < rj.iterations);
+    double diff = 0.;
+    for (int i = 0; i < A.nrows; ++i) diff = std::max(diff, std::abs(xi[i] - xj[i]));
+    CHECK(diff < 1e-6 * norm(xj));
+
+    const IC0 Mb(A, 4); // with blocks too
+    const CGResult rb = cg(A, b, xb, Mb);
+    CHECK(rb.converged());
+    CHECK(rb.iterations < rj.iterations);
+}

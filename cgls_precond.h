@@ -71,10 +71,14 @@ namespace cgls {
     //      and the factorization reports a breakdown.
 
     // Failures and NaN:
-    //  * A pivot a_ii - sum_j L_ij^2 that is not positive stops the factorization. It is <= 0 with a missing diagonal;
-    //    negative when A is not positive definite, or even for an SPD A (not an M-matrix) once the fill-in is dropped;
-    //    NaN when A holds a NaN, -inf when it holds an inf off the diagonal. Every value of L is then set to NaN, the rows
-    //    already factored included, and the failing row is not recorded.
+    //  * A pivot a_ii - sum_j L_ij^2 can be <= 0 even for an SPD A, because of the dropped fill-in:
+    //    e.g. for a strongly anisotropic diffusion whose strong direction is not aligned with the mesh. Such a pivot is
+    //    replaced by a_ii: L_ii = sqrt(a_ii) > 0, so M = L L^T stays SPD (it just no longer matches A at (i, i)).
+    //    pivot_repair_cnt counts them. It costs nothing, and gave fair preconditioners in all my tests.
+    //  * The factorization stops on a breakdown when A itself is at fault: a_ii <= 0 or missing (A is not SPD), or a pivot
+    //    that is NaN or -inf (A holds a NaN, or an inf off the diagonal). Every value of L is then set to NaN, the rows
+    //    already factored included, and the failing row is not recorded. An indefinite A with a positive diagonal is not
+    //    caught here (its bad pivots are replaced): cg detects it later, through p^T A p <= 0.
     //  * apply() then fills z with NaN, so cg's first test r^T z > 0 fails: cg returns breakdown after 0 iterations,
     //    with x unchanged. It goes unnoticed when cg never tests r^T z: for b = 0 cg returns before applying M, and when
     //    the initial guess already meets the tolerance it skips the loop. Both cases (hopefully) report "converged".
@@ -91,6 +95,7 @@ namespace cgls {
     struct IC0 {
         CRSMatrix L;                  // lower triangular, every row ends with its diagonal entry, no entry crosses a block
         std::vector<int> block_start; // block b is the rows [block_start[b], block_start[b + 1])
+        int pivot_repair_cnt = 0;      // pivots <= 0 replaced by a_ii (see "Failures and NaN" above)
 
         explicit IC0(const CRSMatrix &A, int nblocks = 1) {
             split_rows(A, nblocks);
@@ -186,16 +191,21 @@ namespace cgls {
         // Each block only refers to its own rows, so the blocks are factored independently, one per thread.
         void factor() {
             bool ok = true;
-#pragma omp parallel for schedule(static) reduction(&&:ok)
-            for (int b = 0; b < nblocks(); ++b)
-                ok = factor_block(b) && ok; // factor_block() first: it must run for every block
+            int replaced = 0;
+#pragma omp parallel for schedule(static) reduction(&&:ok) reduction(+:replaced)
+            for (int b = 0; b < nblocks(); ++b) {
+                int replaced_in_block = 0;
+                ok = factor_block(b, replaced_in_block) && ok; // factor_block() first: it must run for every block
+                replaced += replaced_in_block;
+            }
+            pivot_repair_cnt = replaced;
             if (!ok) // no real square root somewhere: poison the whole factor (see "Failures and NaN" above)
                 std::ranges::fill(L.val, std::numeric_limits<double>::quiet_NaN());
         }
 
-        // Factors the rows of block b; false on a pivot that is not positive. It does not poison L itself:
+        // Factors the rows of block b, counting the replaced pivots; false on a breakdown. It does not poison L itself:
         // other blocks may still be running.
-        bool factor_block(int b) {
+        bool factor_block(int b, int &replaced) {
             for (int i = block_start[b]; i < block_start[b + 1]; ++i) { // rows top to bottom
                 const int d = L.offset[i + 1] - 1;      // the diagonal entry of row i, always the last slot
                 for (int e = L.offset[i]; e < d; ++e) { // walk the entries left of the diagonal, left to right
@@ -210,13 +220,18 @@ namespace cgls {
                         else
                             s += L.val[p++] * L.val[q++];
                     }
-                    L.val[e] = (L.val[e] - s) / L.val[kd]; // L_kk > 0: row k passed its pivot test, or factor() would have stopped
+                    L.val[e] = (L.val[e] - s) / L.val[kd]; // L_kk > 0: row k's pivot was positive or replaced by a_kk > 0
                 }
-                double pivot = L.val[d];
+                const double a_ii = L.val[d];
+                double pivot = a_ii;
                 for (int e = L.offset[i]; e < d; ++e)
                     pivot -= L.val[e] * L.val[e];
-                if (!(pivot > 0)) // written this way to also catch NaN, which fails every comparison
-                    return false;
+                if (!(pivot > 0)) {     // written this way to also catch NaN, which fails every comparison
+                    if (!(a_ii > 0) || !std::isfinite(pivot))
+                        return false;   // A is at fault: not SPD, or NaN/inf in it
+                    pivot = a_ii;       // the dropped fill-in is at fault: replace the pivot, M stays SPD
+                    ++replaced;
+                }
                 L.val[d] = std::sqrt(pivot);
             }
             return true;
