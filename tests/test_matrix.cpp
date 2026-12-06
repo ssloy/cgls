@@ -293,3 +293,37 @@ TEST_CASE("Construction from many shuffled triplets with duplicates", "[crs]") {
     CHECK(same);
 }
 
+TEST_CASE("is_symmetric accepts symmetric matrices", "[crs][symmetric]") {
+    CHECK(CRSMatrix(0, 0, {}).is_symmetric());
+    CHECK(CRSMatrix(3, 3, {}).is_symmetric());                          // no entries at all
+    CHECK(CRSMatrix(2, 2, {{0, 0, 1.}, {1, 1, -2.}}).is_symmetric());   // diagonal
+    CHECK(CRSMatrix(3, 3, {{0, 0, 4.}, {0, 2, -1.}, {2, 0, -1.}, {1, 1, 4.}, {2, 2, 4.}}).is_symmetric());
+
+    // large random matrix assembled symmetrically: every value added to (i, j) is also added to (j, i)
+    const int n = 2000;
+    std::mt19937 rng(29);
+    std::uniform_int_distribution<int> pick(0, n - 1);
+    std::uniform_real_distribution<double> pick_val(-1., 1.);
+    std::vector<Triplet> T;
+    for (int k = 0; k < 20000; ++k) {
+        const int i = pick(rng), j = pick(rng);
+        const double v = pick_val(rng);
+        T.push_back({i, j, v});
+        if (i != j) T.push_back({j, i, v});
+    }
+    CHECK(CRSMatrix(n, n, T).is_symmetric());
+}
+
+TEST_CASE("is_symmetric detects asymmetric values and patterns", "[crs][symmetric]") {
+    // values differing by one unit in the last place
+    CHECK_FALSE(CRSMatrix(2, 2, {{0, 1, 1.}, {1, 0, std::nextafter(1., 2.)}}).is_symmetric());
+    // an entry above the diagonal without its mirror, and one below
+    CHECK_FALSE(CRSMatrix(3, 3, {{0, 0, 1.}, {0, 2, 1.}}).is_symmetric());
+    CHECK_FALSE(CRSMatrix(3, 3, {{0, 0, 1.}, {2, 0, 1.}}).is_symmetric());
+    // mirrored positions that do not match: (0, 1) above, (2, 0) below
+    CHECK_FALSE(CRSMatrix(3, 3, {{0, 1, 1.}, {2, 0, 1.}}).is_symmetric());
+    // explicit zero on one side only: the patterns differ
+    CHECK_FALSE(CRSMatrix(2, 2, {{0, 1, 0.}}).is_symmetric());
+    // rectangular
+    CHECK_FALSE(CRSMatrix(2, 3, {}).is_symmetric());
+}

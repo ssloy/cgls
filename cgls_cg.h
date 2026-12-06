@@ -42,6 +42,7 @@ namespace cgls {
     CGResult cg(const CRSMatrix &A, const std::vector<double> &b, std::vector<double> &x, const P &M, const CGOptions &opt = {}) {
         const int n = A.nrows;
         assert(n == A.ncols && "cg: the matrix must be square");
+        assert(A.is_symmetric() && "cg: the matrix must be symmetric");
         assert(static_cast<int>(b.size()) == n && "cg: b has the wrong size");
         assert((x.empty() || static_cast<int>(x.size()) == n) && "cg: the initial guess has the wrong size");
         assert(opt.tol >= 0);

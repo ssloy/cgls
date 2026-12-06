@@ -110,6 +110,19 @@ TEST_CASE("gram matches the sum of row outer products on a large matrix", "[lsq]
     CHECK(N.row(ncols - 1).empty());
 }
 
+TEST_CASE("gram gives an exactly symmetric matrix", "[lsq]") {
+    // (j, k) and (k, j) add the same products a_ij a_ik in the same order of i: they are bitwise equal,
+    // which cg relies on (it asserts the symmetry of its matrix)
+    const int nrows = 3000, ncols = 800;
+    std::mt19937 rng(31);
+    std::uniform_int_distribution<int> pick_col(0, ncols - 1);
+    std::uniform_real_distribution<double> pick_val(-1., 1.);
+    std::vector<Triplet> T;
+    for (int i = 0; i < nrows; ++i)
+        for (int k = 0; k < 5; ++k) T.push_back({i, pick_col(rng), pick_val(rng)});
+    CHECK(gram(CRSMatrix(nrows, ncols, T)).is_symmetric());
+}
+
 TEST_CASE("Line fit matches the closed-form regression", "[lsq]") {
     // Fit y = c0 + c1 t to noisy points: rows are [1 t_i], the right-hand side is y_i.
     const int m = 50;

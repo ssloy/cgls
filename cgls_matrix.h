@@ -172,6 +172,30 @@ namespace cgls {
             std::ranges::fill(val, 0.);
         }
 
+        // A = A^T exactly: the same pattern and bitwise equal values on both sides of the diagonal.
+        // A matrix assembled symmetrically (A(i, j) and A(j, i) added the same values) passes; one that is only
+        // mathematically symmetric may fail on rounding. One pass over the entries, as cheap as a product.
+        bool is_symmetric() const {
+            if (nrows != ncols)
+                return false;
+            // Visiting the rows i in increasing order meets the lower entries (i, j) of each column j in increasing i,
+            // which is the order of their mirrors (j, i) in row j: one cursor per row finds the mirrors without searching.
+            std::vector<int> next(nrows); // next upper entry of each row, still to be matched
+            for (int j = 0; j < nrows; ++j)
+                next[j] = static_cast<int>(std::upper_bound(col.begin() + offset[j], col.begin() + offset[j + 1], j) - col.begin());
+            for (int i = 0; i < nrows; ++i)
+                for (int k = offset[i]; k < offset[i + 1] && col[k] < i; ++k) {
+                    const int j = col[k];
+                    if (next[j] == offset[j + 1] || col[next[j]] != i || val[next[j]] != val[k])
+                        return false;
+                    ++next[j];
+                }
+            for (int j = 0; j < nrows; ++j) // an upper entry left unmatched has no mirror below the diagonal
+                if (next[j] != offset[j + 1])
+                    return false;
+            return true;
+        }
+
         void mult(const std::vector<double> &x, std::vector<double> &y) const { // y = A x
             assert(static_cast<int>(x.size()) == ncols);
             assert(&x != &y && "mult: x and y must be different vectors");

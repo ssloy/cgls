@@ -79,7 +79,8 @@ namespace cgls {
     //    the initial guess already meets the tolerance it skips the loop. Both report converged.
     //  * Only the sign of a pivot is tested. A tiny positive pivot is accepted and makes M^-1 huge in that direction,
     //    and a_ii = +inf passes (L_ii = inf: that unknown is silently decoupled). Jacobi behaves the same way.
-    //  * Only the lower triangle of A is read: a non-symmetric A is not detected, its upper triangle is simply ignored.
+    //  * Only the lower triangle of A is read. A non-symmetric A is caught by an assert in debug builds; in release
+    //    builds its upper triangle is simply ignored.
 
     struct IC0 {
         CRSMatrix L; // lower triangular, every row ends with its diagonal entry
@@ -114,6 +115,7 @@ namespace cgls {
         // factor() relies on these values: it overwrites each a_ij with L_ij, in place.
         void copy_lower_triangle(const CRSMatrix &A) {
             assert(A.nrows == A.ncols && "IC0: the matrix must be square");
+            assert(A.is_symmetric() && "IC0: the matrix must be symmetric");
             const int n = A.nrows;
             L.nrows = L.ncols = n;
             L.offset.assign(n + 1, 0);
