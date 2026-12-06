@@ -142,5 +142,45 @@ namespace cgls {
         return B;
     }
 
+    // Solving A x = b in another ordering. With B = P A P^T = permute(A, perm), and since P^T P = I,
+    //     A x = b  <=>  P A P^T (P x) = P b  <=>  B y = c, with y = P x and c = P b
+    // so: B = permute(A, perm), c = permute(b, perm), solve B y = c, then x = unpermute(y, perm).
+
+    // perm holds each of 0, ..., n-1 exactly once (used in assertions)
+    inline bool is_valid_permutation(const std::vector<int> &perm) {
+        const int n = static_cast<int>(perm.size());
+        std::vector<bool> seen(n, false);
+        for (int v : perm) {
+            if (v < 0 || v >= n || seen[v])
+                return false;
+            seen[v] = true;
+        }
+        return true;
+    }
+
+    // y = P x, i.e. y[i] = x[perm[i]]: the vector x in the new ordering. Convention: perm[new] = old
+    inline std::vector<double> permute(const std::vector<double> &x, const std::vector<int> &perm) {
+        assert(perm.size() == x.size() && "permute: perm has the wrong size");
+        assert(is_valid_permutation(perm) && "permute: perm is not a permutation");
+        const int n = static_cast<int>(x.size());
+        std::vector<double> y(n);
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < n; ++i)
+            y[i] = x[perm[i]];
+        return y;
+    }
+
+    // x = P^T y, i.e. x[perm[i]] = y[i]: back to the original ordering, the inverse of permute(x, perm)
+    inline std::vector<double> unpermute(const std::vector<double> &y, const std::vector<int> &perm) {
+        assert(perm.size() == y.size() && "unpermute: perm has the wrong size");
+        assert(is_valid_permutation(perm) && "unpermute: perm is not a permutation");
+        const int n = static_cast<int>(y.size());
+        std::vector<double> x(n);
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < n; ++i) // each x[perm[i]] is written once: no two threads write the same entry
+            x[perm[i]] = y[i];
+        return x;
+    }
+
 } // namespace cgls
 
