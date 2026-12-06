@@ -109,7 +109,7 @@ namespace cgls {
         // L L^T is block diagonal: each block is solved on its own, one block per thread.
         void apply(const std::vector<double> &r, std::vector<double> &z) const {
             assert(static_cast<int>(r.size()) == L.nrows && static_cast<int>(z.size()) == L.nrows);
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic)
             for (int b = 0; b < nblocks(); ++b)
                 apply_block(b, r, z);
         }
@@ -194,7 +194,7 @@ namespace cgls {
         void factor() {
             bool ok = true;
             int repairs = 0;
-#pragma omp parallel for schedule(static) reduction(&&:ok) reduction(+:repairs)
+#pragma omp parallel for schedule(dynamic) reduction(&&:ok) reduction(+:repairs)
             for (int b = 0; b < nblocks(); ++b) {
                 int repairs_in_block = 0;
                 ok = factor_block(b, repairs_in_block) && ok; // factor_block() first: it must run for every block
