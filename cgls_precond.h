@@ -2,12 +2,24 @@
 
 #include "cgls_matrix.h"
 
+#include <algorithm>
+#include <cassert>
+#include <cmath>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 namespace cgls {
 
-    struct Jacobi { // M = diag(A)
+    // The idea: you want to solve A x = b with CG, where A is symmetric positive definite.
+    // CG's iteration count depends on how "spread out" A's eigenvalues are.
+    // A preconditioner M \approx A changes the problem CG effectively sees to M^-1 A.
+    // If M is close to A, then M^-1 A is close to the identity, and CG converges in few iterations.
+    // A good M must satisfy two things at once:
+    //   * it's close to A;
+    //   * applying M^-1 (computing z = M^-1 r) is cheap. CG does that once per iteration.
+
+    struct Jacobi { // Jacobi takes M = diag(A): very cheap, but it only knows A's diagonal.
         std::vector<double> inv_diag;
 
         explicit Jacobi(const CRSMatrix &A) : inv_diag(A.nrows) {
@@ -24,6 +36,120 @@ namespace cgls {
 #pragma omp parallel for schedule(static)
             for (int i = 0; i < n; ++i)
                 z[i] = inv_diag[i] * r[i];
+        }
+    };
+
+    // Cholesky writes A = L L^T exactly, with L being lower-triangular.
+    // With M = L L^T = A, CG would converge in one iteration.
+    // But it is not cheap: L is much denser than A, it costs too much memory and time.
+
+    // IC(0) computes L with the same formulas as Cholesky,
+    // but only at the positions where A's lower triangle has an entry, and drops everything else.
+    // L is exactly as sparse as (lower triangle of) A, so applying it is cheap,
+    // and M = L L^T is reasonably close to A.
+
+    // Consider an example of 4 unknowns on a 2x2 grid ((0,1),(2,3)):
+    // A =  4 -1 -1  0  Cholesky L =  2.00  0.00  0.00 0.00
+    //     -1  4  0 -1               -0.50  1.94  0.00 0.00
+    //     -1  0  4 -1               -0.50 -0.13  1.93 0.00
+    //      0 -1 -1  4                0.00 -0.52 -0.55 1.85    
+    // In this case, L L^T - A = 0 (well obviously).
+
+    // Incomplete Cholesky gives          Then the result,
+    // L =  2.00   0.00   0.00   0.00     L L^T - A =  0 0    0    0
+    //     -0.50   1.94   0.00   0.00                  0 0    0.25 0
+    //     -0.50   0.00   1.94   0.00                  0 0.25 0    0
+    //      0.00  -0.52  -0.52   1.86                  0 0    0    0
+    // So, L L^T \approx A is a reasonable preconditioner, as it is a fair approximation for the matrix and affordable to compute.
+    // Note that it differs from the Cholesky factor not only by its pattern (the fill-in L_21 is dropped) but also by its
+    // values: dropping L_21 changes every entry computed from it, here L_22, L_32 and then L_33.
+
+    // N.B. L of IC(0) has the pattern of A's lower triangle, diagonal included, so L and L^T cover exactly A's pattern.
+    //      The diagonal is always in L, even if A doesn't store it. The code adds it so every row ends with its diagonal.
+    //      A missing diagonal then becomes a zero pivot and the factorization reports a breakdown.
+
+    struct IC0 {
+        CRSMatrix L; // lower triangular, every row ends with its diagonal entry
+
+        explicit IC0(const CRSMatrix &A) {
+            assert(A.nrows == A.ncols && "IC0: the matrix must be square");
+            const int n = A.nrows;
+
+            // pattern: the entries of row i of A left of the diagonal, then the diagonal itself
+            // (stored even if A lacks it: its pivot is then 0, a breakdown)
+            L.nrows = L.ncols = n;
+            L.offset.assign(n + 1, 0);
+            for (int i = 0; i < n; ++i)
+                L.offset[i + 1] = static_cast<int>(std::ranges::count_if(A.row(i), [i](const CRSMatrix::Entry &e) { return e.col < i; })) + 1;
+            std::partial_sum(L.offset.begin(), L.offset.end(), L.offset.begin());
+            L.col.resize(L.offset[n]);
+            L.val.resize(L.offset[n]);
+            for (int i = 0; i < n; ++i) {
+                int k = L.offset[i];
+                double diag = 0;
+                for (const auto [j, a] : A.row(i)) {
+                    if (j < i) {
+                        L.col[k] = j;
+                        L.val[k] = a;
+                        ++k;
+                    } else if (j == i)
+                        diag = a;
+                }
+                L.col[k] = i;
+                L.val[k] = diag;
+            }
+
+            factor();
+        }
+
+        void apply(const std::vector<double> &r, std::vector<double> &z) const {
+            const int n = L.nrows;
+            assert(static_cast<int>(r.size()) == n && static_cast<int>(z.size()) == n);
+            for (int i = 0; i < n; ++i) { // forward substitution L y = r, y stored in z: row by row
+                const int d = L.offset[i + 1] - 1;
+                double s = r[i];
+                for (int k = L.offset[i]; k < d; ++k)
+                    s -= L.val[k] * z[L.col[k]];
+                z[i] = s / L.val[d];
+            }
+            for (int i = n - 1; i >= 0; --i) { // backward substitution L^T z = y: row i of L is column i of L^T
+                const int d = L.offset[i + 1] - 1;
+                z[i] /= L.val[d];             // z_i is final: every later z_m has already removed its L_mi z_m
+                for (int k = L.offset[i]; k < d; ++k)
+                    z[L.col[k]] -= L.val[k] * z[i];
+            }
+        }
+
+    private:
+        // Overwrites the values of A copied into L with the factor, row by row: row i only needs the rows k < i, already final.
+        void factor() {
+            for (int i = 0; i < L.nrows; ++i) {
+                const int d = L.offset[i + 1] - 1; // the diagonal entry of row i
+                for (int e = L.offset[i]; e < d; ++e) { // L_ik, with k = L.col[e] < i
+                    const int k = L.col[e];
+                    const int kd = L.offset[k + 1] - 1;
+                    // sum_j L_ij L_kj over j < k: merge row i (its entries before e, all with columns < k)
+                    // with row k (its entries before its diagonal); both are sorted by column
+                    double s = 0;
+                    for (int p = L.offset[i], q = L.offset[k]; p < e && q < kd;) {
+                        if (L.col[p] < L.col[q])
+                            ++p;
+                        else if (L.col[p] > L.col[q])
+                            ++q;
+                        else
+                            s += L.val[p++] * L.val[q++];
+                    }
+                    L.val[e] = (L.val[e] - s) / L.val[kd];
+                }
+                double pivot = L.val[d];
+                for (int e = L.offset[i]; e < d; ++e)
+                    pivot -= L.val[e] * L.val[e];
+                if (!(pivot > 0)) { // also catches NaN
+                    std::ranges::fill(L.val, std::numeric_limits<double>::quiet_NaN());
+                    return;
+                }
+                L.val[d] = std::sqrt(pivot);
+            }
         }
     };
 
