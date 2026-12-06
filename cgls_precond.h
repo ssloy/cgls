@@ -87,18 +87,18 @@ namespace cgls {
     //  * Only the lower triangle of A is read. A non-symmetric A is caught by an assert in debug builds; in release
     //    builds its upper triangle is simply ignored.
 
-    // Blocks: with nblocks > 1, the rows are split into nblocks contiguous ranges holding about the same number of entries
+    // Blocks: with block_count > 1, the rows are split into block_count contiguous ranges holding about the same number of entries
     // of A, and each diagonal block of A is factored on its own: the entries of A that couple two different blocks are
     // dropped as well. M is then a cruder approximation of A (more CG iterations), but factor() and apply() run one block per thread.
-    // The result depends on nblocks only, not on the number of threads. nblocks = 1 is plain IC(0).
+    // The result depends on block_count only, not on the number of threads. block_count = 1 is plain IC(0).
 
     struct IC0 {
         CRSMatrix L;                  // lower triangular, every row ends with its diagonal entry, no entry crosses a block
         std::vector<int> block_start; // block b is the rows [block_start[b], block_start[b + 1])
         int pivot_repair_cnt = 0;     // pivots <= 0 repaired (see "Failures and NaN" above); 0 after a breakdown
 
-        explicit IC0(const CRSMatrix &A, int nblocks = 1) {
-            split_rows(A, nblocks);
+        explicit IC0(const CRSMatrix &A, int block_count = 1) {
+            split_rows(A, block_count);
             copy_lower_triangle(A); // L = the lower triangle of each diagonal block of A, diagonal always stored
             factor();               // overwrite those values with the factor, in place
         }
@@ -133,12 +133,13 @@ namespace cgls {
             }
         }
 
-        // Splits the rows into nblocks contiguous ranges holding about the same number of entries of A (some may be empty).
-        void split_rows(const CRSMatrix &A, int nblocks) {
-            assert(nblocks >= 1 && "IC0: there must be at least one block");
-            block_start.assign(nblocks + 1, A.nrows);
-            for (int b = 0; b < nblocks; ++b) { // the first row where the b-th share of the entries starts
-                const long long target = static_cast<long long>(A.nnz()) * b / nblocks;
+        // Splits the rows into block_count contiguous ranges holding about the same number of entries of A (some may be empty).
+        void split_rows(const CRSMatrix &A, int block_count) {
+            assert(block_count >= 1 && "IC0: there must be at least one block");
+            block_count = std::max(block_count, 1); // release builds: fall back to plain IC(0) rather than to no block at all
+            block_start.assign(block_count + 1, A.nrows);
+            for (int b = 0; b < block_count; ++b) { // the first row where the b-th share of the entries starts
+                const long long target = static_cast<long long>(A.nnz()) * b / block_count;
                 block_start[b] = static_cast<int>(std::lower_bound(A.offset.begin(), A.offset.end() - 1, target) - A.offset.begin());
             }
         }
@@ -154,20 +155,20 @@ namespace cgls {
             const int n = A.nrows;
             L.nrows = L.ncols = n;
             L.offset.assign(n + 1, 0); // actually, we do not need to zero-out the elements 1 to n. And moreover, the constructor of L ensures L.offset = {0} in the first place
-            for (int b = 0; b < nblocks(); ++b)
-                for (int i = block_start[b]; i < block_start[b + 1]; ++i) {
-                    const int first = block_start[b];
+            for (int b = 0; b < nblocks(); ++b) {
+                const int first = block_start[b];
+                for (int i = first; i < block_start[b + 1]; ++i)
                     L.offset[i + 1] = static_cast<int>(std::ranges::count_if(A.row(i), [first, i](const CRSMatrix::Entry &e) { return first <= e.col && e.col < i; })) + 1; // + 1 always reserves a slot for a diagonal entry
-                }
+            }
             std::partial_sum(L.offset.begin(), L.offset.end(), L.offset.begin());
             L.col.resize(L.offset[n]);
             L.val.resize(L.offset[n]);
 
             // actually copy the lower triangle
-            for (int b = 0; b < nblocks(); ++b)
-                for (int i = block_start[b]; i < block_start[b + 1]; ++i) {
+            for (int b = 0; b < nblocks(); ++b) {
+                const int first = block_start[b];
+                for (int i = first; i < block_start[b + 1]; ++i) {
                     // first copy the entries below the diagonal, skipping those left of the block
-                    const int first = block_start[b];
                     const int skip = static_cast<int>(std::ranges::count_if(A.row(i), [first](const CRSMatrix::Entry &e) { return e.col < first; }));
                     const int below = static_cast<int>(L.row(i).size()) - 1;
                     std::copy_n(A.col.begin() + A.offset[i] + skip, below, L.col.begin() + L.offset[i]);
@@ -177,6 +178,7 @@ namespace cgls {
                     L.col[d] = i;
                     L.val[d] = A(i, i); // 0 if A does not store it
                 }
+            }
         }
 
         // factor() overwrites the values of A copied into L: all the work is done in place.
