@@ -9,6 +9,9 @@
 #include <cmath>
 #include <random>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 using namespace cgls;
 using Catch::Matchers::WithinAbs;
@@ -153,3 +156,117 @@ TEST_CASE("IC0 of an empty matrix", "[precond][ic0]") {
     CHECK(z.empty());
 }
 
+// ---- IC0 with blocks
+
+// the rows of block b of an IC0 as their own matrix: the diagonal block A_bb
+static CRSMatrix diagonal_block(const CRSMatrix &A, int first, int last) {
+    std::vector<Triplet> T;
+    for (int i = first; i < last; ++i)
+        for (const auto [j, a] : A.row(i))
+            if (first <= j && j < last) T.push_back({i - first, j - first, a});
+    return CRSMatrix(last - first, last - first, T);
+}
+
+TEST_CASE("IC0 blocks cover the rows and no entry of L crosses a block", "[precond][ic0][blocks]") {
+    const CRSMatrix A = laplacian_2d(20);
+    const IC0 M(A, 4);
+    REQUIRE(M.nblocks() == 4);
+    REQUIRE(M.block_start.front() == 0);
+    REQUIRE(M.block_start.back() == A.nrows);
+    CHECK(std::ranges::is_sorted(M.block_start));
+    for (int b = 0; b < M.nblocks(); ++b) {
+        CHECK(M.block_start[b] < M.block_start[b + 1]); // 400 rows, 4 blocks: none is empty here
+        for (int i = M.block_start[b]; i < M.block_start[b + 1]; ++i)
+            for (const auto [j, l] : M.L.row(i)) {
+                CHECK(j >= M.block_start[b]);
+                CHECK(j <= i);
+            }
+    }
+}
+
+TEST_CASE("Each block of a block IC0 is the IC0 of the diagonal block of A", "[precond][ic0][blocks]") {
+    const CRSMatrix A = laplacian_2d(20);
+    const IC0 M(A, 3);
+    for (int b = 0; b < M.nblocks(); ++b) {
+        const int first = M.block_start[b], last = M.block_start[b + 1];
+        const IC0 Mb(diagonal_block(A, first, last));
+        bool same = true;
+        for (int i = first; i < last; ++i) {
+            std::vector<CRSMatrix::Entry> big, small;
+            for (const auto [j, l] : M.L.row(i)) big.push_back({j - first, l});
+            for (const auto [j, l] : Mb.L.row(i - first)) small.push_back({j, l});
+            same = same && big == small; // bitwise: same arithmetic in the same order
+        }
+        CHECK(same);
+    }
+}
+
+TEST_CASE("Block IC0 apply solves the block diagonal system L L^T z = r", "[precond][ic0][blocks]") {
+    const CRSMatrix A = laplacian_2d(30);
+    const IC0 M(A, 5);
+    const int n = A.nrows;
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<double> pick(-1., 1.);
+    std::vector<double> r(n), z(n), Ltz, LLtz;
+    for (double &v : r) v = pick(rng);
+    M.apply(r, z);
+    M.L.transpose().mult(z, Ltz);
+    M.L.mult(Ltz, LLtz);
+    double diff = 0.;
+    for (int i = 0; i < n; ++i) diff = std::max(diff, std::abs(LLtz[i] - r[i]));
+    CHECK(diff < 1e-12);
+}
+
+TEST_CASE("Block IC0 needs more iterations than IC0 but fewer than Jacobi", "[precond][ic0][blocks]") {
+    const CRSMatrix A = laplacian_2d(60); // numbered row by row: blocks are horizontal slabs of the grid
+    const std::vector<double> b(A.nrows, 1.);
+    std::vector<double> xj, x1, x8;
+    const CGResult rj = cg(A, b, xj, Jacobi(A));
+    const CGResult r1 = cg(A, b, x1, IC0(A));
+    const CGResult r8 = cg(A, b, x8, IC0(A, 8));
+    REQUIRE(rj.converged());
+    REQUIRE(r1.converged());
+    REQUIRE(r8.converged());
+    CHECK(r1.iterations <= r8.iterations);
+    CHECK(r8.iterations < rj.iterations);
+}
+
+TEST_CASE("Block IC0 with more blocks than rows", "[precond][ic0][blocks]") {
+    const CRSMatrix A = laplacian_1d(5);
+    const IC0 M(A, 8); // some blocks are empty
+    REQUIRE(M.nblocks() == 8);
+    CHECK(M.block_start.back() == 5);
+    std::vector<double> x;
+    CHECK(cg(A, std::vector<double>(5, 1.), x, M).converged());
+}
+
+TEST_CASE("A breakdown in one block poisons the whole factor", "[precond][ic0][blocks]") {
+    // two decoupled 2x2 blocks: the first is SPD, the second indefinite (pivot 1 - 4 < 0)
+    const CRSMatrix A(4, 4, {{0, 0, 2.}, {0, 1, 1.}, {1, 0, 1.}, {1, 1, 2.},
+                             {2, 2, 1.}, {2, 3, 2.}, {3, 2, 2.}, {3, 3, 1.}});
+    const IC0 M(A, 2);
+    REQUIRE(M.block_start == std::vector<int>{0, 2, 4});
+    CHECK(std::ranges::all_of(M.L.val, [](double v) { return std::isnan(v); }));
+    std::vector<double> x;
+    CHECK(cg(A, {1., 1., 1., 1.}, x, M).status == CGStatus::breakdown);
+}
+
+#ifdef _OPENMP
+TEST_CASE("Block IC0 does not depend on the number of threads", "[precond][ic0][blocks]") {
+    const CRSMatrix A = laplacian_2d(40);
+    const int n = A.nrows;
+    std::vector<double> r(n);
+    for (int i = 0; i < n; ++i) r[i] = std::sin(i + 1.);
+    const int threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+    const IC0 M1(A, 6);
+    std::vector<double> z1(n);
+    M1.apply(r, z1);
+    omp_set_num_threads(threads);
+    const IC0 Mn(A, 6);
+    std::vector<double> zn(n);
+    Mn.apply(r, zn);
+    CHECK(M1.L.val == Mn.L.val); // bitwise: each block is computed by one thread, in the same order
+    CHECK(z1 == zn);
+}
+#endif
