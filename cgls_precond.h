@@ -114,29 +114,28 @@ namespace cgls {
         // then the diagonal itself, stored even if A lacks it (with the value 0: its pivot is then 0, a breakdown).
         // factor() relies on these values: it overwrites each a_ij with L_ij, in place.
         void copy_lower_triangle(const CRSMatrix &A) {
-            assert(A.nrows == A.ncols && "IC0: the matrix must be square");
             assert(A.is_symmetric() && "IC0: the matrix must be symmetric");
+
+            // reserve place for the lower triangle
             const int n = A.nrows;
             L.nrows = L.ncols = n;
-            L.offset.assign(n + 1, 0);
+            L.offset.assign(n + 1, 0); // actually, we do not need to zero-out 1 to n+1 elements. And moreover, the constructor of L ensures L.offset = {0} in the first place
             for (int i = 0; i < n; ++i)
-                L.offset[i + 1] = static_cast<int>(std::ranges::count_if(A.row(i), [i](const CRSMatrix::Entry &e) { return e.col < i; })) + 1;
+                L.offset[i + 1] = static_cast<int>(std::ranges::count_if(A.row(i), [i](const CRSMatrix::Entry &e) { return e.col < i; })) + 1; // + 1 always reserves a slot for a diagonal entry
             std::partial_sum(L.offset.begin(), L.offset.end(), L.offset.begin());
             L.col.resize(L.offset[n]);
             L.val.resize(L.offset[n]);
+
+            // actually copy the lower triangle
             for (int i = 0; i < n; ++i) {
-                int k = L.offset[i];
-                double diag = 0;
-                for (const auto [j, a] : A.row(i)) {
-                    if (j < i) {
-                        L.col[k] = j;
-                        L.val[k] = a;
-                        ++k;
-                    } else if (j == i)
-                        diag = a;
-                }
-                L.col[k] = i;
-                L.val[k] = diag;
+                // first copy the entries below the diagonal
+                const int below = static_cast<int>(L.row(i).size()) - 1;
+                std::copy_n(A.col.begin() + A.offset[i], below, L.col.begin() + L.offset[i]);
+                std::copy_n(A.val.begin() + A.offset[i], below, L.val.begin() + L.offset[i]);
+                // then the diagonal, in the last slot
+                const int d = L.offset[i + 1] - 1;
+                L.col[d] = i;
+                L.val[d] = A(i, i); // 0 if A does not store it
             }
         }
 
