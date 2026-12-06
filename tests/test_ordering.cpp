@@ -107,7 +107,9 @@ TEST_CASE("rcm_ordering returns a permutation even for a non-symmetric pattern",
 
 TEST_CASE("rcm_ordering of trivial matrices", "[ordering]") {
     CHECK(rcm_ordering(CRSMatrix(0, 0, {})).empty());
-    CHECK(rcm_ordering(CRSMatrix(1, 1, {{0, 0, 2.}})) == std::vector<int>{0});
+    // two triplets summed into one entry: a single-triplet constant makes GCC 14 inline the constructor's sort here
+    // and emit a false -Wstringop-overread
+    CHECK(rcm_ordering(CRSMatrix(1, 1, {{0, 0, 1.}, {0, 0, 1.}})) == std::vector<int>{0});
     CHECK(is_permutation_of_0_to_n(rcm_ordering(CRSMatrix(4, 4, {})), 4)); // no entries at all
 }
 
