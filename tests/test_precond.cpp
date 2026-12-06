@@ -310,7 +310,8 @@ TEST_CASE("IC0 repairs the failing pivot of Kershaw's SPD matrix", "[precond][ic
 
 // bilinear (Q1) elements on an m x m grid of unit cells for the diffusion tensor D = R diag(1, eps) R^T (rotated by
 // theta): SPD, not an M-matrix. With strong anisotropy not aligned with the grid, IC(0) meets negative pivots.
-static CRSMatrix rotated_anisotropic_diffusion(int m, double eps, double theta) {
+// mirror = false computes K_ij and K_ji separately: they differ by rounding, A is symmetric only up to rounding.
+static CRSMatrix rotated_anisotropic_diffusion(int m, double eps, double theta, bool mirror = true) {
     const double ct = std::cos(theta), st = std::sin(theta);
     const double dxx = ct * ct + eps * st * st, dyy = st * st + eps * ct * ct, dxy = (1 - eps) * ct * st;
     double K[4][4] = {}; // element matrix, by 2 x 2 Gauss quadrature; nodes (0,0) (1,0) (1,1) (0,1)
@@ -319,12 +320,13 @@ static CRSMatrix rotated_anisotropic_diffusion(int m, double eps, double theta) 
         for (double y : gp) {
             const double gx[4] = {-(1 - y), 1 - y, y, -y}, gy[4] = {-(1 - x), -x, x, 1 - x};
             for (int i = 0; i < 4; ++i)
-                for (int j = i; j < 4; ++j)
+                for (int j = mirror ? i : 0; j < 4; ++j)
                     K[i][j] += 0.25 * (gx[i] * (dxx * gx[j] + dxy * gy[j]) + gy[i] * (dxy * gx[j] + dyy * gy[j]));
         }
-    for (int i = 0; i < 4; ++i) // mirror: computed both ways, K_ij and K_ji would differ by rounding, and A would not be
-        for (int j = 0; j < i; ++j) // exactly symmetric (cg and IC0 assert it)
-            K[i][j] = K[j][i];
+    if (mirror) // K_ji copied from K_ij: A is exactly symmetric
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < i; ++j)
+                K[i][j] = K[j][i];
     const int nodes = (m + 1) * (m + 1);
     std::vector<Triplet> T;
     for (int y = 0; y < m; ++y)
@@ -383,4 +385,22 @@ TEST_CASE("pivot_repair_cnt adds up over the blocks, and is 0 after a breakdown"
     const IC0 Mb(CRSMatrix(5, 5, T));
     CHECK(std::isnan(Mb.L(0, 0)));
     CHECK(Mb.pivot_repair_cnt == 0); // the repair made before the breakdown is not reported
+}
+
+TEST_CASE("A matrix symmetric only up to rounding is accepted by cg and IC0", "[precond][ic0][symmetric]") {
+    // the element matrix computed both ways: K_ij and K_ji differ in the last bits
+    const CRSMatrix A = rotated_anisotropic_diffusion(30, 1e-2, 0.5236, false);
+    REQUIRE_FALSE(A.is_symmetric());
+    REQUIRE(A.is_symmetric(1e-12)); // what cg and IC0 assert: they must not abort here in debug builds
+    std::vector<double> b(A.nrows);
+    for (int i = 0; i < A.nrows; ++i) b[i] = std::sin(i + 1.);
+    std::vector<double> x, xm;
+    const CGResult res = cg(A, b, x, IC0(A));
+    CHECK(res.converged());
+    // same solution as with the exactly symmetric (mirrored) matrix
+    const CRSMatrix Am = rotated_anisotropic_diffusion(30, 1e-2, 0.5236);
+    REQUIRE(cg(Am, b, xm, IC0(Am)).converged());
+    double diff = 0.;
+    for (int i = 0; i < A.nrows; ++i) diff = std::max(diff, std::abs(x[i] - xm[i]));
+    CHECK(diff < 1e-6 * norm(xm));
 }

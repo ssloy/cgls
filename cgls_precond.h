@@ -84,8 +84,9 @@ namespace cgls {
     //    the initial guess already meets the tolerance it skips the loop. Both cases (hopefully) report "converged".
     //  * Only the sign of a pivot is tested. A tiny positive pivot is accepted and makes M^-1 huge in that direction,
     //    and a_ii = +inf passes (L_ii = inf: that unknown is silently decoupled). Jacobi behaves the same way.
-    //  * Only the lower triangle of A is read. A non-symmetric A is caught by an assert in debug builds; in release
-    //    builds its upper triangle is simply ignored.
+    //  * Only the lower triangle of A is read, so an asymmetry at the level of rounding does no harm. Beyond rounding
+    //    (is_symmetric(1e-12) fails), A is caught by an assert in debug builds; in release builds its upper triangle is
+    //    simply ignored.
 
     // Blocks: with block_count > 1, the rows are split into block_count contiguous ranges holding about the same number of entries
     // of A, and each diagonal block of A is factored on its own: the entries of A that couple two different blocks are
@@ -149,7 +150,7 @@ namespace cgls {
         // value 0: its pivot is then <= 0, a breakdown).
         // factor() relies on these values: it overwrites each a_ij with L_ij, in place.
         void copy_lower_triangle(const CRSMatrix &A) {
-            assert(A.is_symmetric() && "IC0: the matrix must be symmetric");
+            assert(A.is_symmetric(1e-12) && "IC0: the matrix must be symmetric (up to rounding)");
 
             // reserve place for the lower triangle
             const int n = A.nrows;

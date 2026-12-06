@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <random>
 #include <ranges>
@@ -314,16 +315,41 @@ TEST_CASE("is_symmetric accepts symmetric matrices", "[crs][symmetric]") {
     CHECK(CRSMatrix(n, n, T).is_symmetric());
 }
 
-TEST_CASE("is_symmetric detects asymmetric values and patterns", "[crs][symmetric]") {
+TEST_CASE("is_symmetric detects asymmetric values", "[crs][symmetric]") {
     // values differing by one unit in the last place
     CHECK_FALSE(CRSMatrix(2, 2, {{0, 1, 1.}, {1, 0, std::nextafter(1., 2.)}}).is_symmetric());
-    // an entry above the diagonal without its mirror, and one below
+    // an entry above the diagonal without its mirror (a missing entry is 0), and one below
     CHECK_FALSE(CRSMatrix(3, 3, {{0, 0, 1.}, {0, 2, 1.}}).is_symmetric());
     CHECK_FALSE(CRSMatrix(3, 3, {{0, 0, 1.}, {2, 0, 1.}}).is_symmetric());
     // mirrored positions that do not match: (0, 1) above, (2, 0) below
     CHECK_FALSE(CRSMatrix(3, 3, {{0, 1, 1.}, {2, 0, 1.}}).is_symmetric());
-    // explicit zero on one side only: the patterns differ
-    CHECK_FALSE(CRSMatrix(2, 2, {{0, 1, 0.}}).is_symmetric());
+    // an explicit zero on one side only: the patterns differ, but the matrix is symmetric (a missing entry is 0)
+    CHECK(CRSMatrix(2, 2, {{0, 1, 0.}}).is_symmetric());
     // rectangular
     CHECK_FALSE(CRSMatrix(2, 3, {}).is_symmetric());
+}
+
+TEST_CASE("is_symmetric with a tolerance accepts rounding-level asymmetry only", "[crs][symmetric]") {
+    const double ulp = std::nextafter(1., 2.); // 1 + 2.2e-16
+    const CRSMatrix R(2, 2, {{0, 0, 1.}, {0, 1, 1.}, {1, 0, ulp}, {1, 1, 1.}});
+    CHECK_FALSE(R.is_symmetric());
+    CHECK(R.is_symmetric(1e-12));
+    CHECK_FALSE(CRSMatrix(2, 2, {{0, 0, 1.}, {0, 1, 1.}, {1, 0, 1.001}, {1, 1, 1.}}).is_symmetric(1e-12)); // a real asymmetry
+
+    // the scale is sqrt(|a_ii a_jj|), not |a_ij|: tiny entries left by cancellation, 100% apart, are still rounding-level
+    CHECK(CRSMatrix(2, 2, {{0, 0, 1.}, {0, 1, 1e-20}, {1, 0, 2e-20}, {1, 1, 1.}}).is_symmetric(1e-12));
+
+    // a missing mirror counts as 0: 1e-15 against 0 is rounding-level with a tolerance, an asymmetry without one
+    const CRSMatrix upper_only(2, 2, {{0, 0, 1.}, {0, 1, 1e-15}, {1, 1, 1.}});
+    CHECK(upper_only.is_symmetric(1e-12));
+    CHECK_FALSE(upper_only.is_symmetric());
+    CHECK(CRSMatrix(2, 2, {{0, 0, 1.}, {1, 0, 1e-15}, {1, 1, 1.}}).is_symmetric(1e-12));  // lower only
+    CHECK_FALSE(CRSMatrix(2, 2, {{0, 0, 1.}, {0, 1, 1e-3}, {1, 1, 1.}}).is_symmetric(1e-12)); // not rounding-level
+    // a zero diagonal (not SPD) gives the scale 0: only exact equality passes
+    CHECK_FALSE(CRSMatrix(2, 2, {{0, 1, 1.}, {1, 0, ulp}}).is_symmetric(1e-12));
+    CHECK(CRSMatrix(2, 2, {{0, 1, 1.}, {1, 0, 1.}}).is_symmetric(1e-12));
+
+    // NaN is never symmetric
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK_FALSE(CRSMatrix(2, 2, {{0, 0, 1.}, {0, 1, nan}, {1, 0, nan}, {1, 1, 1.}}).is_symmetric(1e-12));
 }

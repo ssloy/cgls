@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <numeric>
@@ -172,27 +173,20 @@ namespace cgls {
             std::ranges::fill(val, 0.);
         }
 
-        // A = A^T exactly: the same pattern and bitwise equal values on both sides of the diagonal.
-        // A matrix assembled symmetrically (A(i, j) and A(j, i) added the same values) passes; one that is only
-        // mathematically symmetric may fail on rounding. One pass over the entries, as cheap as a product.
-        bool is_symmetric() const {
+        // A = A^T, a missing entry counting as 0. With tol > 0, up to rounding: |a_ij - a_ji| <= tol * sqrt(|a_ii a_jj|).
+        // Why that scale? Well, for an SPD matrix, the 2x2 submatrix of rows and columns i, j is SPD too, so a_ii a_jj - a_ij^2 > 0,
+        // i.e. |a_ij| < sqrt(a_ii a_jj). It is the size of the terms summed into a_ij, hence of their rounding errors;
+        // comparing with |a_ij| instead would reject a tiny a_ij left by cancellation.
+        // NaN is never symmetric.
+        bool is_symmetric(double tol = 0) const {
             if (nrows != ncols)
                 return false;
-            // Visiting the rows i in increasing order meets the lower entries (i, j) of each column j in increasing i,
-            // which is the order of their mirrors (j, i) in row j: one cursor per row finds the mirrors without searching.
-            std::vector<int> next(nrows); // next upper entry of each row, still to be matched
-            for (int j = 0; j < nrows; ++j)
-                next[j] = static_cast<int>(std::upper_bound(col.begin() + offset[j], col.begin() + offset[j + 1], j) - col.begin());
             for (int i = 0; i < nrows; ++i)
-                for (int k = offset[i]; k < offset[i + 1] && col[k] < i; ++k) {
-                    const int j = col[k];
-                    if (next[j] == offset[j + 1] || col[next[j]] != i || val[next[j]] != val[k])
+                for (const auto [j, a] : row(i)) {
+                    const double b = (*this)(j, i); // 0 if (j, i) is not stored
+                    if (a != b && !(std::abs(a - b) <= tol * std::sqrt(std::abs((*this)(i, i) * (*this)(j, j)))))
                         return false;
-                    ++next[j];
                 }
-            for (int j = 0; j < nrows; ++j) // an upper entry left unmatched has no mirror below the diagonal
-                if (next[j] != offset[j + 1])
-                    return false;
             return true;
         }
 
