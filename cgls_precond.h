@@ -67,26 +67,23 @@ namespace cgls {
 
     // N.B. L of IC(0) has the pattern of A's lower triangle, diagonal included, so L and L^T cover exactly A's pattern.
     //      The diagonal is always in L, even if A doesn't store it. The code adds it so every row ends with its diagonal.
-    //      A missing diagonal then gives a pivot <= 0 (zero, or negative if the row has entries left of the diagonal),
-    //      and the factorization reports a breakdown.
+    //      A missing diagonal counts as 0: A is not SPD, and the factorization reports a breakdown.
 
     // Failures and NaN:
     //  * A pivot a_ii - sum_j L_ij^2 can be <= 0 even for an SPD A, because of the dropped fill-in:
-    //    e.g. for a strongly anisotropic diffusion whose strong direction is not aligned with the mesh. Such a pivot is
-    //    repaired: replaced by a_ii. L_ii = sqrt(a_ii) > 0, so M = L L^T stays SPD (it just no longer matches A at (i, i)).
-    //    pivot_repair_cnt counts the repairs. It costs nothing, and gave fair preconditioners in all my tests.
-    //  * The factorization stops on a breakdown when A itself is at fault: a_ii <= 0 or missing (A is not SPD), or a pivot
-    //    that is NaN or -inf (A holds a NaN, or an inf off the diagonal). Every value of L is then set to NaN, the rows
-    //    already factored included, and the failing row is not recorded. An indefinite A with a positive diagonal is not
-    //    caught here (its bad pivots are repaired): cg detects it later, through p^T A p <= 0.
+    //    e.g. for a strongly anisotropic diffusion whose strong direction is not aligned with the mesh. The block is then
+    //    factored again with its diagonal scaled by 1 + alpha, alpha = 1e-3, 2e-3, 4e-3... until every pivot is positive (Manteuffel's shifted IC).
+    //    For a large enough alpha the block is diagonally dominant, and IC(0) always succeeds.
+    //    shift[b] holds the alpha block b needed: 0 when plain IC(0) worked. Only the failing blocks are refactored.
+    //    Why not repair the failing pivot alone (replace it by a_ii)? Well, it keeps the row's entries L_ik, which are too large
+    //    (that is why the pivot went negative); they feed the rows below, grow, and can overflow. The shift makes every L_ik smaller at once.
+    //  * The factorization stops on a breakdown when A itself is at fault: a_ii <= 0 or missing (A is not SPD), or a NaN or
+    //    inf in the lower triangle of the block. No shift helps then, so none is tried. Every value of L is set to NaN, all blocks included.
+    //    An indefinite A with a positive diagonal is not caught here (a shift makes it factorable): cg detects it later, through p^T A p <= 0.
     //  * apply() then fills z with NaN, so cg's first test r^T z > 0 fails: cg returns breakdown after 0 iterations,
     //    with x unchanged. It goes unnoticed when cg never tests r^T z: for b = 0 cg returns before applying M, and when
     //    the initial guess already meets the tolerance it skips the loop. Both cases (hopefully) report "converged".
-    //  * Only the sign of a pivot is tested. A tiny positive pivot is accepted and makes M^-1 huge in that direction,
-    //    and a_ii = +inf passes (L_ii = inf: that unknown is silently decoupled). Jacobi behaves the same way.
-    //  * Only the lower triangle of A is read, so an asymmetry at the level of rounding does no harm. Beyond rounding
-    //    (is_symmetric(1e-12) fails), A is caught by an assert in debug builds; in release builds its upper triangle is
-    //    simply ignored.
+    //  * Only the sign of a pivot is tested. A tiny positive pivot is accepted and makes M^-1 huge in that direction.
 
     // Blocks: with block_count > 1, the rows are split into block_count contiguous ranges holding about the same number of entries
     // of A, and each diagonal block of A is factored on its own: the entries of A that couple two different blocks are
@@ -96,12 +93,12 @@ namespace cgls {
     struct IC0 {
         CRSMatrix L;                  // lower triangular, every row ends with its diagonal entry, no entry crosses a block
         std::vector<int> block_start; // block b is the rows [block_start[b], block_start[b + 1])
-        int pivot_repair_cnt = 0;     // pivots <= 0 repaired (see "Failures and NaN" above); 0 after a breakdown
+        std::vector<double> shift;    // diagonal shift alpha each block needed, 0 for plain IC(0) (see "Failures and NaN" above)
 
         explicit IC0(const CRSMatrix &A, int block_count = 1) {
             split_rows(A, block_count);
-            copy_lower_triangle(A); // L = the lower triangle of each diagonal block of A, diagonal always stored
-            factor();               // overwrite those values with the factor, in place
+            build_pattern(A); // L = the pattern of the lower triangle of each diagonal block of A, diagonal always stored
+            factor(A);        // fill in the values of the factor, block by block
         }
 
         int nblocks() const { return static_cast<int>(block_start.size()) - 1; }
@@ -145,17 +142,13 @@ namespace cgls {
             }
         }
 
-        // Sets L to the lower triangle of each diagonal block of A: the pattern and the values. Row i holds the entries of
-        // A left of the diagonal and inside its block, then the diagonal itself, stored even if A lacks it (with the
-        // value 0: its pivot is then <= 0, a breakdown).
-        // factor() relies on these values: it overwrites each a_ij with L_ij, in place.
-        void copy_lower_triangle(const CRSMatrix &A) {
+        // Sets the pattern of L: the lower triangle of each diagonal block of A. Row i holds the columns of A left of the
+        // diagonal and inside its block, then the diagonal itself, stored even if A lacks it.
+        void build_pattern(const CRSMatrix &A) {
             assert(A.is_symmetric(1e-12) && "IC0: the matrix must be symmetric (up to rounding)");
-
-            // reserve place for the lower triangle
             const int n = A.nrows;
             L.nrows = L.ncols = n;
-            L.offset.assign(n + 1, 0); // actually, we do not need to zero-out the elements 1 to n. And moreover, the constructor of L ensures L.offset = {0} in the first place
+            L.offset.assign(n + 1, 0);
             for (int b = 0; b < nblocks(); ++b) {
                 const int first = block_start[b];
                 for (int i = first; i < block_start[b + 1]; ++i)
@@ -164,25 +157,39 @@ namespace cgls {
             std::partial_sum(L.offset.begin(), L.offset.end(), L.offset.begin());
             L.col.resize(L.offset[n]);
             L.val.resize(L.offset[n]);
-
-            // actually copy the lower triangle
             for (int b = 0; b < nblocks(); ++b) {
                 const int first = block_start[b];
                 for (int i = first; i < block_start[b + 1]; ++i) {
-                    // first copy the entries below the diagonal, skipping those left of the block
-                    const int skip = static_cast<int>(std::ranges::count_if(A.row(i), [first](const CRSMatrix::Entry &e) { return e.col < first; }));
-                    const int below = static_cast<int>(L.row(i).size()) - 1;
-                    std::copy_n(A.col.begin() + A.offset[i] + skip, below, L.col.begin() + L.offset[i]);
-                    std::copy_n(A.val.begin() + A.offset[i] + skip, below, L.val.begin() + L.offset[i]);
-                    // then the diagonal, in the last slot
-                    const int d = L.offset[i + 1] - 1;
-                    L.col[d] = i;
-                    L.val[d] = A(i, i); // 0 if A does not store it
+                    int k = L.offset[i];
+                    for (const auto [j, a] : A.row(i))
+                        if (first <= j && j < i) L.col[k++] = j;
+                    L.col[k] = i; // the diagonal, in the last slot
                 }
             }
         }
 
-        // factor() overwrites the values of A copied into L: all the work is done in place.
+        // Copies the values of block b of A into L, the diagonal scaled by 1 + alpha.
+        // false if A is at fault there: a diagonal entry <= 0 or missing, or a NaN or inf among the copied values.
+        bool copy_block(const CRSMatrix &A, int b, double alpha) {
+            const int first = block_start[b];
+            for (int i = first; i < block_start[b + 1]; ++i) {
+                int k = L.offset[i];
+                double a_ii = 0; // 0 if A does not store it
+                for (const auto [j, a] : A.row(i)) {
+                    if (first <= j && j < i) {
+                        if (!std::isfinite(a)) return false;
+                        L.val[k++] = a;
+                    }
+                    else if (j == i)
+                        a_ii = a;
+                }
+                if (!(a_ii > 0) || !std::isfinite(a_ii)) return false;
+                L.val[k] = a_ii * (1 + alpha);
+            }
+            return true;
+        }
+
+        // The factorization, in place over the values of A copied into L.
         // Here is the idea:
         // First, write A = L L^T entry by entry. For k <= i, and since L is lower triangular (L_kj = 0 for j > k),
         //     we have a_ik = sum_{j<=k} L_ij L_kj = sum_{j<k} L_ij L_kj + L_ik L_kk
@@ -192,23 +199,32 @@ namespace cgls {
         //            L_ii = sqrt(a_ii - sum_{j<i} L_ij^2)
         // Therefore, computing rows top to bottom, and within a row left to right, everything needed is always already final.
         // Each block only refers to its own rows, so the blocks are factored independently, one per thread.
-        void factor() {
+        void factor(const CRSMatrix &A) {
+            shift.assign(nblocks(), 0.);
             bool ok = true;
-            int repairs = 0;
-#pragma omp parallel for schedule(dynamic) reduction(&&:ok) reduction(+:repairs)
-            for (int b = 0; b < nblocks(); ++b) {
-                int repairs_in_block = 0;
-                ok = factor_block(b, repairs_in_block) && ok; // factor_block() first: it must run for every block
-                repairs += repairs_in_block;
-            }
-            pivot_repair_cnt = ok ? repairs : 0; // after a breakdown, the repairs made elsewhere describe nothing usable
-            if (!ok) // no real square root somewhere: poison the whole factor (see "Failures and NaN" above)
+#pragma omp parallel for schedule(dynamic) reduction(&&:ok)
+            for (int b = 0; b < nblocks(); ++b)
+                ok = factor_block(A, b) && ok; // factor_block() first: it must run for every block
+            if (!ok) // A is at fault somewhere: poison the whole factor (see "Failures and NaN" above)
                 std::ranges::fill(L.val, std::numeric_limits<double>::quiet_NaN());
         }
 
-        // Factors the rows of block b, counting the pivot repairs; false on a breakdown. It does not poison L itself:
+        // Factors block b, shifting its diagonal as much as needed; false if A is at fault. It does not poison L itself:
         // other blocks may still be running.
-        bool factor_block(int b, int &repairs) {
+        bool factor_block(const CRSMatrix &A, int b) {
+            for (double alpha = 0; alpha < 1e6; alpha = alpha == 0 ? 1e-3 : 2 * alpha) {
+                if (!copy_block(A, b, alpha))
+                    return false;
+                if (try_factor_block(b)) {
+                    shift[b] = alpha;
+                    return true;
+                }
+            }
+            return false; // unreachable for finite values: (1 + alpha) a_ii outgrows the rest of its row
+        }
+
+        // IC(0) of the values copied into block b; false as soon as a pivot is not positive (NaN and -inf included).
+        bool try_factor_block(int b) {
             for (int i = block_start[b]; i < block_start[b + 1]; ++i) { // rows top to bottom
                 const int d = L.offset[i + 1] - 1;      // the diagonal entry of row i, always the last slot
                 for (int e = L.offset[i]; e < d; ++e) { // walk the entries left of the diagonal, left to right
@@ -223,18 +239,13 @@ namespace cgls {
                         else
                             s += L.val[p++] * L.val[q++];
                     }
-                    L.val[e] = (L.val[e] - s) / L.val[kd]; // L_kk > 0: row k's pivot was positive, or repaired (a_kk > 0)
+                    L.val[e] = (L.val[e] - s) / L.val[kd]; // L_kk > 0: row k's pivot was positive
                 }
-                const double a_ii = L.val[d];
-                double pivot = a_ii;
+                double pivot = L.val[d];
                 for (int e = L.offset[i]; e < d; ++e)
                     pivot -= L.val[e] * L.val[e];
-                if (!(pivot > 0)) {     // written this way to also catch NaN, which fails every comparison
-                    if (!(a_ii > 0) || !std::isfinite(pivot))
-                        return false;   // A is at fault: not SPD, or NaN/inf in it
-                    pivot = a_ii;       // the dropped fill-in is at fault: repair the pivot, M stays SPD
-                    ++repairs;
-                }
+                if (!(pivot > 0)) // written this way to also catch NaN, which fails every comparison
+                    return false;
                 L.val[d] = std::sqrt(pivot);
             }
             return true;

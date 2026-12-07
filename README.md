@@ -126,7 +126,8 @@ ordering once, then refill the values for each solve.
 | `breakdown` | `A` or the preconditioner is not positive definite: e.g. a zero or negative diagonal entry, an indefinite `A`, NaN or inf in `A` (in debug builds, a NaN is caught earlier, by the assert on the symmetry of `A`) |
 
 `IC0` handles one case itself: for an SPD matrix that is not an M-matrix (e.g. strongly anisotropic diffusion not
-aligned with the mesh), dropping the fill-in can make a pivot negative. Such pivots are replaced by the diagonal
-entry, so that the preconditioner stays SPD; `IC0::pivot_repair_cnt` tells how many were repaired.
+aligned with the mesh), dropping the fill-in can make a pivot negative. The block is then factored again with its
+diagonal scaled by `1 + alpha`, `alpha` = 1e-3, 2e-3, 4e-3... until every pivot is positive (Manteuffel's shifted IC); `IC0::shift[b]` tells the
+`alpha` block `b` needed (0 for plain IC(0)).
 
 

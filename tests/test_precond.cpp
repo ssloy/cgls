@@ -144,21 +144,23 @@ TEST_CASE("IC0 failures on matrices that are not SPD are reported by cg", "[prec
     const CRSMatrix negative(2, 2, {{0, 0, -1.}, {1, 1, 1.}});
     CHECK(std::isnan(IC0(negative).L(1, 1)));
 
-    // an inf off the diagonal: L_10 = inf, pivot 2 - inf^2 = -inf, a breakdown (not repaired)
+    // an inf off the diagonal: A is at fault, a breakdown without any shift tried
     const double inf = std::numeric_limits<double>::infinity();
     const CRSMatrix infinite(2, 2, {{0, 0, 2.}, {0, 1, inf}, {1, 0, inf}, {1, 1, 2.}});
     const IC0 Minf(infinite);
     CHECK(std::isnan(Minf.L(1, 1)));
-    CHECK(Minf.pivot_repair_cnt == 0);
+    CHECK(Minf.shift == std::vector<double>{0.});
 
-    // indefinite A with a positive diagonal: the pivot a_11 - L_10^2 = 1 - 4 < 0 is repaired (replaced by a_11),
-    // M = L L^T = [[1, 2], [2, 5]] is SPD, and cg detects the indefinite A itself, through p^T A p < 0
+    // indefinite A with a positive diagonal: the pivot (1 + alpha) - 4 / (1 + alpha) is positive once alpha > 1,
+    // so the factor of the shifted matrix exists (alpha = 1.024, the first of 1e-3 * 2^k above 1), M is SPD,
+    // and cg detects the indefinite A itself, through p^T A p < 0. Not with b = (1, 1): it is an eigenvector of A
+    // (eigenvalue 3), and so of M, so cg converges without ever meeting the eigenvalue -1.
     const CRSMatrix indefinite(2, 2, {{0, 0, 1.}, {0, 1, 2.}, {1, 0, 2.}, {1, 1, 1.}});
     const IC0 Mi(indefinite);
-    CHECK(Mi.pivot_repair_cnt == 1);
-    CHECK(Mi.L(1, 1) == 1.);
+    CHECK(Mi.shift == std::vector<double>{1.024});
+    CHECK(Mi.L(1, 1) > 0.);
     x.clear();
-    CHECK(cg(indefinite, {1., 1.}, x, Mi).status == CGStatus::breakdown);
+    CHECK(cg(indefinite, {1., 0.}, x, Mi).status == CGStatus::breakdown);
 }
 
 TEST_CASE("IC0 of an empty matrix", "[precond][ic0]") {
@@ -285,25 +287,24 @@ TEST_CASE("Block IC0 does not depend on the number of threads", "[precond][ic0][
 }
 #endif
 
-// ---- pivots repaired on SPD matrices
+// ---- diagonal shifts on SPD matrices whose plain IC(0) fails
 
-TEST_CASE("IC0 repairs the failing pivot of Kershaw's SPD matrix", "[precond][ic0][pivots]") {
+TEST_CASE("IC0 shifts the diagonal of Kershaw's SPD matrix", "[precond][ic0][pivots]") {
     // SPD, but its IC(0) meets a negative pivot (Kershaw 1978)
     const CRSMatrix K(4, 4, {{0, 0, 3.}, {0, 1, -2.}, {0, 3, 2.}, {1, 0, -2.}, {1, 1, 3.}, {1, 2, -2.},
                              {2, 1, -2.}, {2, 2, 3.}, {2, 3, -2.}, {3, 0, 2.}, {3, 2, -2.}, {3, 3, 3.}});
     const IC0 M(K);
-    CHECK(M.pivot_repair_cnt == 1);
+    REQUIRE(M.shift.size() == 1);
+    CHECK(M.shift[0] > 0.);
     for (int i = 0; i < 4; ++i) {
         CHECK(std::isfinite(M.L(i, i)));
         CHECK(M.L(i, i) > 0.);
     }
-    // L L^T still matches K on its pattern, except at the diagonal entry whose pivot was repaired
+    // L L^T is the IC(0) of the shifted matrix: it matches K on its pattern, with the diagonal scaled by 1 + alpha
     const auto LLt = dense_LLt(M.L);
-    int mismatches = 0;
     for (int i = 0; i < 4; ++i)
         for (const auto [j, k] : K.row(i))
-            mismatches += std::abs(LLt[i][j] - k) > 1e-12;
-    CHECK(mismatches == 1);
+            CHECK_THAT(LLt[i][j], WithinAbs(i == j ? k * (1 + M.shift[0]) : k, 1e-12));
     std::vector<double> x;
     CHECK(cg(K, {1., 2., 3., 4.}, x, M).converged());
 }
@@ -339,12 +340,12 @@ static CRSMatrix rotated_anisotropic_diffusion(int m, double eps, double theta, 
     return CRSMatrix(nodes, nodes, T);
 }
 
-TEST_CASE("IC0 with repaired pivots preconditions a rotated anisotropic diffusion", "[precond][ic0][pivots]") {
+TEST_CASE("IC0 with a shifted diagonal preconditions a rotated anisotropic diffusion", "[precond][ic0][pivots]") {
     const CRSMatrix A = rotated_anisotropic_diffusion(60, 1e-2, 0.5236); // 30 degrees
     std::vector<double> b(A.nrows); // not constant: the constant vector is (almost) in the null space of A
     for (int i = 0; i < A.nrows; ++i) b[i] = std::sin(i + 1.);
     const IC0 M(A);
-    CHECK(M.pivot_repair_cnt > 0); // plain IC(0) would break down here
+    CHECK(M.shift[0] > 0.); // plain IC(0) would break down here
     std::vector<double> xj, xi, xb;
     const CGResult rj = cg(A, b, xj, Jacobi(A));
     const CGResult ri = cg(A, b, xi, M);
@@ -361,30 +362,34 @@ TEST_CASE("IC0 with repaired pivots preconditions a rotated anisotropic diffusio
     CHECK(rb.iterations < rj.iterations);
 }
 
-// Kershaw's SPD 4x4 matrix, whose IC(0) needs one pivot repair, placed at rows and columns first .. first + 3
+// Kershaw's SPD 4x4 matrix, whose plain IC(0) meets a negative pivot, placed at rows and columns first .. first + 3
 static void add_kershaw(std::vector<Triplet> &T, int first) {
     const Triplet K[] = {{0, 0, 3.}, {0, 1, -2.}, {0, 3, 2.}, {1, 0, -2.}, {1, 1, 3.}, {1, 2, -2.},
                          {2, 1, -2.}, {2, 2, 3.}, {2, 3, -2.}, {3, 0, 2.}, {3, 2, -2.}, {3, 3, 3.}};
     for (const Triplet &t : K) T.push_back({first + t.row, first + t.col, t.val});
 }
 
-TEST_CASE("pivot_repair_cnt adds up over the blocks, and is 0 after a breakdown", "[precond][ic0][pivots][blocks]") {
-    // two decoupled copies of Kershaw's matrix, one per block: one repair in each
+TEST_CASE("Only the blocks that need it are shifted, and A at fault is a breakdown", "[precond][ic0][pivots][blocks]") {
+    // block 0: Kershaw's matrix (shifted), block 1: a 1D Laplacian (plain IC(0) works), decoupled
     std::vector<Triplet> T;
     add_kershaw(T, 0);
-    add_kershaw(T, 4);
+    for (int i = 4; i < 8; ++i) {
+        T.push_back({i, i, 2.});
+        if (i > 4) T.push_back({i, i - 1, -1.});
+        if (i < 7) T.push_back({i, i + 1, -1.});
+    }
     const IC0 M(CRSMatrix(8, 8, T), 2);
     REQUIRE(M.block_start == std::vector<int>{0, 4, 8});
-    CHECK(M.pivot_repair_cnt == 2);
+    CHECK(M.shift[0] > 0.);
+    CHECK(M.shift[1] == 0.);
 
-    // one block: Kershaw's rows (a repair), then a row coupled to them but without a diagonal entry (a breakdown)
+    // one block: Kershaw's rows, then a row coupled to them but without a diagonal entry: A is at fault, no shift helps
     T.clear();
     add_kershaw(T, 0);
     T.push_back({4, 0, 1.});
     T.push_back({0, 4, 1.});
     const IC0 Mb(CRSMatrix(5, 5, T));
     CHECK(std::isnan(Mb.L(0, 0)));
-    CHECK(Mb.pivot_repair_cnt == 0); // the repair made before the breakdown is not reported
 }
 
 TEST_CASE("A matrix symmetric only up to rounding is accepted by cg and IC0", "[precond][ic0][symmetric]") {
