@@ -24,8 +24,8 @@ namespace cgls {
 
     struct CGResult {
         CGStatus status = CGStatus::converged;
-        int iterations = 0;    // number of CG iterations performed
-        double residual = 0;  // true relative residual ||b - A x|| / ||b|| of the returned x (0 if b = 0)
+        int iterations = 0;  // number of CG iterations performed
+        double residual = 0; // true relative residual ||b - A x|| / ||b|| of the returned x (0 if b = 0)
         bool converged() const { return status == CGStatus::converged; }
     };
 

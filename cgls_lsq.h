@@ -9,7 +9,7 @@
 
 namespace cgls {
 
-    // y = A^T x (single-threaded)
+    // compute y = A^T x (single-threaded)
     inline void mult_transpose(const CRSMatrix &A, const std::vector<double> &x, std::vector<double> &y) {
         assert(static_cast<int>(x.size()) == A.nrows);
         assert(&x != &y && "mult_transpose: x and y must be different vectors");
@@ -19,7 +19,7 @@ namespace cgls {
                 y[j] += a * x[i];
     }
 
-    // A^T A
+    // compute A^T A
     inline CRSMatrix gram(const CRSMatrix &A) {
         // Build A^T A one row at a time. Row j of A^T A is the sum, over the entries a_ij in column j of A, of a_ij times row i of A.
         // Those entries are row j of A^T, which is why it calls transpose() first.
