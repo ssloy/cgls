@@ -91,10 +91,9 @@ namespace cgls {
     // The result depends on block_count only, not on the number of threads. block_count = 1 is plain IC(0).
 
     struct IC0 {
-        CRSMatrix L;                  // lower triangular, every row ends with its diagonal entry, no entry crosses a block
-        std::vector<int> block_start; // block b is the rows [block_start[b], block_start[b + 1])
-        std::vector<double> shift;    // diagonal shift alpha each block needed, 0 for plain IC(0) (see "Failures and NaN" above)
-
+        CRSMatrix L;                              // lower triangular, every row ends with its diagonal entry, no entry crosses a block
+        std::vector<int> block_start;             // block b is the rows [block_start[b], block_start[b + 1])
+        std::vector<double> shift;                // diagonal shift alpha each block needed, 0 for plain IC(0) (see "Failures and NaN" above)
         static constexpr double min_pivot = 3e-2; // a pivot below min_pivot times its (shifted) diagonal entry counts as a failure
 
         explicit IC0(const CRSMatrix &A, int block_count = 1) {
@@ -116,18 +115,24 @@ namespace cgls {
 
     private:
         // Solve L_b L_b^T z_b = r_b for the block b.
+        // L is lower triangular, so the system is solved by two triangular passes.
+        //   1. forward substitution  L y = r, top to bottom
+        //   2. backward substitution L^T z = y, bottom to top
         void apply_block(int b, const std::vector<double> &r, std::vector<double> &z) const {
             const int first = block_start[b], last = block_start[b + 1];
-            for (int i = first; i < last; ++i) { // forward substitution L y = r, y stored in z: row by row
+            // forward substitution L y = r
+            for (int i = first; i < last; ++i) {
                 const int d = L.offset[i + 1] - 1;
                 double s = r[i];
                 for (int k = L.offset[i]; k < d; ++k)
                     s -= L.val[k] * z[L.col[k]];
                 z[i] = s / L.val[d];
             }
-            for (int i = last - 1; i >= first; --i) { // backward substitution L^T z = y: row i of L is column i of L^T
+            // backward substitution L^T z = y
+            // L is stored by rows, so the second pass reads the row i of L as the column i of L^T
+            for (int i = last - 1; i >= first; --i) {
                 const int d = L.offset[i + 1] - 1;
-                z[i] /= L.val[d];             // z_i is final: every later row m has already subtracted L_mi z_m from it
+                z[i] /= L.val[d];
                 for (int k = L.offset[i]; k < d; ++k)
                     z[L.col[k]] -= L.val[k] * z[i];
             }
