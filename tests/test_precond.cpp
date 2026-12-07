@@ -151,14 +151,14 @@ TEST_CASE("IC0 failures on matrices that are not SPD are reported by cg", "[prec
     CHECK(std::isnan(Minf.L(1, 1)));
     CHECK(Minf.shift == std::vector<double>{0.});
 
-    // indefinite A with a positive diagonal: the pivot (1 + alpha) - 4 / (1 + alpha) exceeds min_pivot (1 + alpha)
-    // once (1 + alpha)^2 > 4 / (1 - min_pivot), i.e. alpha > 1.031 for min_pivot = 3e-2. So the factor of the shifted
-    // matrix exists (alpha = 2.048, the first of 1e-3 * 2^k above 1.031), M is SPD,
+    // indefinite A with a positive diagonal: the pivot (1 + alpha) - 4 / (1 + alpha) is positive once alpha > 1.
+    // The doubling would jump from 0.512 to 1.024, past alpha_max = 1.01 * 2 - 1 = 1.02 (rho = 2), so the shift is capped
+    // there, and the factor of the shifted matrix exists: M is SPD,
     // and cg detects the indefinite A itself, through p^T A p < 0. Not with b = (1, 1): it is an eigenvector of A
     // (eigenvalue 3), and so of M, so cg converges without ever meeting the eigenvalue -1.
     const CRSMatrix indefinite(2, 2, {{0, 0, 1.}, {0, 1, 2.}, {1, 0, 2.}, {1, 1, 1.}});
     const IC0 Mi(indefinite);
-    CHECK(Mi.shift == std::vector<double>{2.048});
+    CHECK(Mi.shift == std::vector<double>{1.01 * 2. - 1});
     CHECK(Mi.L(1, 1) > 0.);
     x.clear();
     CHECK(cg(indefinite, {1., 0.}, x, Mi).status == CGStatus::breakdown);
@@ -289,6 +289,39 @@ TEST_CASE("Block IC0 does not depend on the number of threads", "[precond][ic0][
 #endif
 
 // ---- diagonal shifts on SPD matrices whose plain IC(0) fails
+
+TEST_CASE("A small positive pivot is accepted: IC0 of a nearly singular tridiagonal matrix is exact", "[precond][ic0][pivots]") {
+    // 1D Neumann Laplacian plus 1e-8 I: SPD, nearly singular. Its last Cholesky pivot is ~2e-5 of its diagonal entry,
+    // and legitimately so: IC(0) is the exact Cholesky factor, so no shift is wanted, and cg converges at once.
+    const int n = 2000;
+    std::vector<Triplet> T;
+    for (int i = 0; i < n; ++i) {
+        T.push_back({i, i, (i == 0 || i == n - 1 ? 1. : 2.) + 1e-8});
+        if (i > 0) T.push_back({i, i - 1, -1.});
+        if (i + 1 < n) T.push_back({i, i + 1, -1.});
+    }
+    const CRSMatrix A(n, n, T);
+    const IC0 M(A);
+    CHECK(M.shift == std::vector<double>{0.});
+    CHECK(M.L(n - 1, n - 1) * M.L(n - 1, n - 1) < 1e-4 * A(n - 1, n - 1));
+    std::vector<double> b(n), x;
+    for (int i = 0; i < n; ++i) b[i] = std::sin(i + 1.);
+    const CGResult res = cg(A, b, x, M);
+    CHECK(res.converged());
+    CHECK(res.iterations <= 3);
+}
+
+TEST_CASE("The shift is capped at alpha_max, which makes the block diagonally dominant", "[precond][ic0][pivots]") {
+    // finite, indefinite, positive diagonal: the pivot (1 + alpha) - 1e14 / (1 + alpha) is positive once alpha > 1e7 - 1.
+    // The doubling reaches 1e-3 * 2^33 = 8.6e6 (fails), then would jump to 1.7e7: it is capped at alpha_max = 1.01 * 1e7 - 1.
+    const CRSMatrix A(2, 2, {{0, 0, 1.}, {0, 1, 1e7}, {1, 0, 1e7}, {1, 1, 1.}});
+    const IC0 M(A);
+    CHECK(M.shift == std::vector<double>{1.01 * 1e7 - 1});
+    CHECK(std::isfinite(M.L(1, 1)));
+    CHECK(M.L(1, 1) > 0.);
+    std::vector<double> x;
+    CHECK(cg(A, {1., 0.}, x, M).status == CGStatus::breakdown); // M is SPD, A is not: cg finds it out
+}
 
 TEST_CASE("IC0 shifts the diagonal of Kershaw's SPD matrix", "[precond][ic0][pivots]") {
     // SPD, but its IC(0) meets a negative pivot (Kershaw 1978)

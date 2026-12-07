@@ -69,18 +69,18 @@ namespace cgls {
     // Failures and NaN:
     //  * A pivot a_ii - sum_j L_ij^2 can be <= 0 even for an SPD A, because of the dropped fill-in:
     //    e.g. for a strongly anisotropic diffusion whose strong direction is not aligned with the mesh. The block is then
-    //    factored again with its diagonal scaled by 1 + alpha, alpha = 1e-3, 2e-3, 4e-3... until every pivot is large enough
-    //    (Manteuffel's shifted IC). For a large enough alpha the block is diagonally dominant, and IC(0) always succeeds.
-    //    shift[b] holds the alpha block b needed: 0 when plain IC(0) worked. Only the failing blocks are refactored.
+    //    factored again with its diagonal scaled by 1 + alpha, alpha = 1e-3, 2e-3, 4e-3... until every pivot is positive
+    //    (Manteuffel's shifted IC). shift[b] holds the alpha block b needed: 0 when plain IC(0) worked. Only the failing blocks are refactored.
     //    Why not repair the failing pivot alone (replace it by a_ii)? Well, it keeps the row's entries L_ik, which are too large
     //    (that is why the pivot went negative); they feed the rows below, grow, and can overflow. The shift makes every L_ik smaller at once.
-    //  * "Large enough": row i computes pivot = (1 + alpha) a_ii - sum_{j<i} L_ij^2, then L_ii = sqrt(pivot). The test is
-    //    pivot > min_pivot * (1 + alpha) a_ii, not just pivot > 0: the rows above may eat at most 1 - min_pivot of the diagonal.
-    //    A tiny positive pivot is no breakdown, but it makes M^-1 huge in that direction, and M a poor preconditioner.
-    //    Why not the smallest shift that works (e.g. by bisection)? It leaves the pivots just above the threshold, with the same problem.
+    //  * The doubling is capped at alpha_max, the shift that makes the block strictly diagonally dominant, with a 1% margin:
+    //    (1 + alpha_max) a_ii = 1.01 rho a_ii, where rho = max_i sum_{j != i} |a_ij| / a_ii over the rows of the block (j over the block's columns).
+    //  * Only the sign of a pivot is tested. A small positive pivot can be legitimate.
+    //  * The shift guarantees that M is SPD, not that it is a good preconditioner: just above the smallest alpha that works,
+    //    the triangular solves can amplify vectors a lot (more CG iterations), even though no pivot is small.
     //  * The factorization stops on a breakdown when A itself is at fault: a_ii <= 0 or missing (A is not SPD), or a NaN or
-    //    inf in the lower triangle of the block. No shift helps then, so none is tried. Every value of L is set to NaN, all blocks included.
-    //    An indefinite A with a positive diagonal is not caught here (a shift makes it factorable): cg detects it later, through p^T A p <= 0.
+    //    inf in the block. No shift helps then, so none is tried. Every value of L is set to NaN, all blocks included.
+    //    An indefinite A with a positive diagonal is not caught here (alpha_max makes it factorable): cg detects it later, through p^T A p <= 0.
     //  * apply() then fills z with NaN, so cg's first test r^T z > 0 fails: cg returns breakdown after 0 iterations,
     //    with x unchanged. It goes unnoticed when cg never tests r^T z: for b = 0 cg returns before applying M, and when
     //    the initial guess already meets the tolerance it skips the loop. Both cases (hopefully) report "converged".
@@ -91,10 +91,10 @@ namespace cgls {
     // The result depends on block_count only, not on the number of threads. block_count = 1 is plain IC(0).
 
     struct IC0 {
-        CRSMatrix L;                              // lower triangular, every row ends with its diagonal entry, no entry crosses a block
-        std::vector<int> block_start;             // block b is the rows [block_start[b], block_start[b + 1])
-        std::vector<double> shift;                // diagonal shift alpha each block needed, 0 for plain IC(0) (see "Failures and NaN" above)
-        static constexpr double min_pivot = 3e-2; // a pivot below min_pivot times its (shifted) diagonal entry counts as a failure
+        CRSMatrix L;                  // lower triangular, every row ends with its diagonal entry, no entry crosses a block
+        std::vector<int> block_start; // block b is the rows [block_start[b], block_start[b + 1])
+        std::vector<double> shift;    // diagonal shift alpha each block needed, 0 for plain IC(0) (see "Failures and NaN" above);
+                                      // meaningless after a breakdown
 
         explicit IC0(const CRSMatrix &A, int block_count = 1) {
             split(A, block_count);  // split the matrix into blocks (fill block_start array)
@@ -176,23 +176,25 @@ namespace cgls {
             }
         }
 
-        // Copies the values of block b of A into L, the diagonal scaled by 1 + alpha.
-        // false if A is at fault there: a diagonal entry <= 0 or missing, or a NaN or inf among the copied values.
-        bool copy_block(const CRSMatrix &A, int b, double alpha) {
-            const int first = block_start[b];
-            for (int i = first; i < block_start[b + 1]; ++i) {
+        // Copies the values of block b of A into L, the diagonal scaled by 1 + alpha, and computes
+        // rho = max_i sum_{j != i} |a_ij| / a_ii over the rows i of the block (j over the block's columns, both triangles).
+        // false if A is at fault there: a diagonal entry <= 0 or missing, or a NaN or inf in the block.
+        bool copy_block(const CRSMatrix &A, int b, double alpha, double &rho) {
+            const int first = block_start[b], last = block_start[b + 1];
+            rho = 0;
+            for (int i = first; i < last; ++i) {
                 int k = L.offset[i];
-                double a_ii = 0; // 0 if A does not store it
+                double a_ii = 0, off = 0; // a_ii is 0 if A does not store it
                 for (const auto [j, a] : A.row(i)) {
-                    if (first <= j && j < i) {
-                        if (!std::isfinite(a)) return false;
-                        L.val[k++] = a;
-                    }
-                    else if (j == i)
-                        a_ii = a;
+                    if (j < first || j >= last) continue; // couples two blocks: dropped
+                    if (!std::isfinite(a)) return false;
+                    if (j < i) L.val[k++] = a;
+                    if (j == i) a_ii = a;
+                    else off += std::abs(a);
                 }
-                if (!(a_ii > 0) || !std::isfinite(a_ii)) return false;
+                if (!(a_ii > 0)) return false;
                 L.val[k] = a_ii * (1 + alpha);
+                rho = std::max(rho, off / a_ii);
             }
             return true;
         }
@@ -217,21 +219,25 @@ namespace cgls {
                 std::ranges::fill(L.val, std::numeric_limits<double>::quiet_NaN());
         }
 
-        // Factors block b, shifting its diagonal as much as needed; false if A is at fault. It does not poison L itself:
-        // other blocks may still be running.
+        // Factors block b with the first shift alpha = 0, 1e-3, 2e-3, 4e-3..., capped at alpha_max, that works; false if A is at fault.
+        // It does not poison L itself: other blocks may still be running.
         bool factor_block(const CRSMatrix &A, int b) {
-            for (double alpha = 0; alpha < 1e6; alpha = alpha == 0 ? 1e-3 : 2 * alpha) {
-                if (!copy_block(A, b, alpha))
+            double alpha = 0, rho = 0;
+            for (;;) {
+                if (!copy_block(A, b, alpha, rho))
                     return false;
                 if (try_factor_block(b)) {
                     shift[b] = alpha;
                     return true;
                 }
+                const double alpha_max = 1.01 * rho - 1; // makes the block strictly diagonally dominant
+                if (alpha >= alpha_max)
+                    return false; // only rounding gets here: a strictly diagonally dominant block always factors
+                alpha = std::min(alpha == 0 ? 1e-3 : 2 * alpha, alpha_max);
             }
-            return false; // unreachable for finite values: (1 + alpha) a_ii outgrows the rest of its row
         }
 
-        // IC(0) of the values copied into block b; false as soon as a pivot is too small (NaN and -inf included).
+        // IC(0) of the values copied into block b; false as soon as a pivot is not positive (NaN and -inf included).
         bool try_factor_block(int b) {
             for (int i = block_start[b]; i < block_start[b + 1]; ++i) { // rows top to bottom
                 const int d = L.offset[i + 1] - 1;      // the diagonal entry of row i, always the last slot
@@ -252,7 +258,7 @@ namespace cgls {
                 double pivot = L.val[d]; // (1 + alpha) a_ii, the diagonal entry copied from A
                 for (int e = L.offset[i]; e < d; ++e)
                     pivot -= L.val[e] * L.val[e];
-                if (!(pivot > min_pivot * L.val[d])) // written this way to also catch NaN, which fails every comparison
+                if (!(pivot > 0)) // written this way to also catch NaN, which fails every comparison
                     return false;
                 L.val[d] = std::sqrt(pivot);
             }
