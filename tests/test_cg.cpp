@@ -1,4 +1,4 @@
-#include "cgls_cg.h"
+#include "cgls/cg.h"
 #include "helpers.h"
 
 #include <catch2/catch_test_macros.hpp>

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "cgls_cg.h"
-#include "cgls_matrix.h"
+#include "cg.h"
+#include "sparse.h"
 
 #include <algorithm>
 #include <cassert>

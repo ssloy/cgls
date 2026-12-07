@@ -24,7 +24,7 @@ Build the matrix from `(row, column, value)` triplets, in any order (duplicates 
 Without a preconditioner argument, `cg()` uses Jacobi.
 
 ```cpp
-#include "cgls_cg.h"
+#include "cgls/cg.h"
 #include <cstdio>
 #include <vector>
 
@@ -51,7 +51,7 @@ int main() {
 Each row of `A` is an observation, each column an unknown. Example: fitting a line `y = c0 + c1 t` through points.
 
 ```cpp
-#include "cgls_lsq.h"
+#include "cgls/least_squares.h"
 #include <cstdio>
 #include <vector>
 
@@ -79,9 +79,9 @@ For large systems (say from 10 000 unknowns on), the fastest setup is to renumbe
 then precondition with IC(0) split into a few blocks, which are factored and applied in parallel:
 
 ```cpp
-#include "cgls_cg.h"
-#include "cgls_ordering.h"
-#include "cgls_precond.h"
+#include "cgls/cg.h"
+#include "cgls/reorder.h"
+#include "cgls/precond.h"
 #include <vector>
 
 // Solves A x = b in the RCM ordering, with IC(0) on 8 blocks, and returns x in the original ordering.

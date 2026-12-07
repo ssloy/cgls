@@ -1,4 +1,4 @@
-#include "cgls_lsq.h"
+#include "cgls/least_squares.h"
 #include "helpers.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -22,7 +22,7 @@ static double normal_residual(const CRSMatrix &A, const std::vector<double> &b, 
     return norm(Atr) / norm(Atb);
 }
 
-TEST_CASE("mult_transpose matches the product with the transpose", "[lsq]") {
+TEST_CASE("mult_transpose matches the product with the transpose", "[least_squares]") {
     const int nrows = 3000, ncols = 2000;
     std::mt19937 rng(7);
     std::uniform_int_distribution<int> pick_col(0, ncols - 1);
@@ -48,7 +48,7 @@ TEST_CASE("mult_transpose matches the product with the transpose", "[lsq]") {
     }
 }
 
-TEST_CASE("gram matches a dense A^T A", "[lsq]") {
+TEST_CASE("gram matches a dense A^T A", "[least_squares]") {
     const int nrows = 40, ncols = 12;
     std::mt19937 rng(3);
     std::uniform_int_distribution<int> pick_col(0, ncols - 1);
@@ -74,7 +74,7 @@ TEST_CASE("gram matches a dense A^T A", "[lsq]") {
         }
 }
 
-TEST_CASE("gram matches the sum of row outer products on a large matrix", "[lsq]") {
+TEST_CASE("gram matches the sum of row outer products on a large matrix", "[least_squares]") {
     // Large enough to run multithreaded. Every fourth row is empty, and so are columns 1000..1099 and the last one.
     // Integer values keep every sum exact whatever the order it is added in, so the values must match bitwise.
     const int nrows = 8000, ncols = 2500;
@@ -110,7 +110,7 @@ TEST_CASE("gram matches the sum of row outer products on a large matrix", "[lsq]
     CHECK(N.row(ncols - 1).empty());
 }
 
-TEST_CASE("gram gives an exactly symmetric matrix", "[lsq]") {
+TEST_CASE("gram gives an exactly symmetric matrix", "[least_squares]") {
     // (j, k) and (k, j) add the same products a_ij a_ik in the same order of i: they are bitwise equal,
     // which cg relies on (it asserts the symmetry of its matrix)
     const int nrows = 3000, ncols = 800;
@@ -123,7 +123,7 @@ TEST_CASE("gram gives an exactly symmetric matrix", "[lsq]") {
     CHECK(gram(CRSMatrix(nrows, ncols, T)).is_symmetric());
 }
 
-TEST_CASE("Line fit matches the closed-form regression", "[lsq]") {
+TEST_CASE("Line fit matches the closed-form regression", "[least_squares]") {
     // Fit y = c0 + c1 t to noisy points: rows are [1 t_i], the right-hand side is y_i.
     const int m = 50;
     std::vector<Triplet> T;
@@ -149,7 +149,7 @@ TEST_CASE("Line fit matches the closed-form regression", "[lsq]") {
     CHECK_THAT(x[1], WithinRel(c1, 1e-10));
 }
 
-TEST_CASE("Consistent overdetermined system recovers the exact solution", "[lsq]") {
+TEST_CASE("Consistent overdetermined system recovers the exact solution", "[least_squares]") {
     // b = A x_exact, so the least-squares solution is x_exact with a zero residual.
     const int ncols = 300, nrows = 900;
     std::mt19937 rng(11);
@@ -171,7 +171,7 @@ TEST_CASE("Consistent overdetermined system recovers the exact solution", "[lsq]
     for (int j = 0; j < ncols; ++j) CHECK_THAT(x[j], WithinAbs(x_exact[j], 1e-9));
 }
 
-TEST_CASE("Large inconsistent system satisfies the normal equations (multithreaded)", "[lsq]") {
+TEST_CASE("Large inconsistent system satisfies the normal equations (multithreaded)", "[least_squares]") {
     const int ncols = 5000, nrows = 15000;
     std::mt19937 rng(5);
     std::uniform_int_distribution<int> pick_col(0, ncols - 1);
@@ -191,7 +191,7 @@ TEST_CASE("Large inconsistent system satisfies the normal equations (multithread
     CHECK_THAT(normal_residual(A, b, x), WithinAbs(res.residual, 1e-12));
 }
 
-TEST_CASE("An unused unknown is reported as a breakdown", "[lsq]") {
+TEST_CASE("An unused unknown is reported as a breakdown", "[least_squares]") {
     // Column 1 has no entry: A^T A has a zero diagonal entry and the least-squares solution is not unique.
     const CRSMatrix A(3, 2, {{0, 0, 1.}, {1, 0, 2.}, {2, 0, 3.}});
     std::vector<double> x;

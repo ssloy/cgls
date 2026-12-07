@@ -12,10 +12,10 @@ endif()
 include(Catch)
 
 add_executable(cgls_tests
-    test_matrix.cpp
+    test_sparse.cpp
     test_cg.cpp
-    test_lsq.cpp
-    test_ordering.cpp
+    test_least_squares.cpp
+    test_reorder.cpp
     test_precond.cpp)
 target_link_libraries(cgls_tests PRIVATE cgls::cgls Catch2::Catch2WithMain)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

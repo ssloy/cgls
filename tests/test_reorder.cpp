@@ -1,6 +1,6 @@
-#include "cgls_cg.h"
-#include "cgls_ordering.h"
-#include "cgls_precond.h"
+#include "cgls/cg.h"
+#include "cgls/reorder.h"
+#include "cgls/precond.h"
 #include "helpers.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -57,7 +57,7 @@ static bool is_symmetric_permutation(const CRSMatrix &A, const CRSMatrix &B, con
     return true;
 }
 
-TEST_CASE("rcm_ordering recovers a narrow band from a shuffled grid", "[ordering]") {
+TEST_CASE("rcm_ordering recovers a narrow band from a shuffled grid", "[reorder]") {
     const int nx = 60, ny = 40, n = nx * ny;
     std::vector<int> natural(n);
     std::iota(natural.begin(), natural.end(), 0);
@@ -73,7 +73,7 @@ TEST_CASE("rcm_ordering recovers a narrow band from a shuffled grid", "[ordering
     CHECK(bandwidth(B) <= bandwidth(grid_laplacian(nx, ny, natural)));   // ...and RCM is at least as narrow as row by row numbering
 }
 
-TEST_CASE("rcm_ordering numbers every vertex of a graph with several components", "[ordering]") {
+TEST_CASE("rcm_ordering numbers every vertex of a graph with several components", "[reorder]") {
     // two halves never connected, isolated vertices (every fifth), half of them without even a diagonal entry
     const int n = 3000;
     std::mt19937 rng(7);
@@ -95,7 +95,7 @@ TEST_CASE("rcm_ordering numbers every vertex of a graph with several components"
     CHECK(is_symmetric_permutation(A, permute(A, perm), perm));
 }
 
-TEST_CASE("rcm_ordering returns a permutation even for a non-symmetric pattern", "[ordering]") {
+TEST_CASE("rcm_ordering returns a permutation even for a non-symmetric pattern", "[reorder]") {
     // A(0, 1) without A(1, 0), A(2, 0) without A(0, 2): the searches can reach vertices numbered before
     const CRSMatrix A(3, 3, {{0, 0, 1.}, {1, 1, 1.}, {2, 2, 1.}, {0, 1, 1.}, {2, 0, 1.}});
     CHECK(is_permutation_of_0_to_n(rcm_ordering(A), 3));
@@ -108,7 +108,7 @@ TEST_CASE("rcm_ordering returns a permutation even for a non-symmetric pattern",
     CHECK(is_permutation_of_0_to_n(rcm_ordering(CRSMatrix(n, n, T)), n));
 }
 
-TEST_CASE("rcm_ordering of trivial matrices", "[ordering]") {
+TEST_CASE("rcm_ordering of trivial matrices", "[reorder]") {
     CHECK(rcm_ordering(CRSMatrix(0, 0, {})).empty());
     // two triplets summed into one entry: a single-triplet constant makes GCC 14 inline the constructor's sort here
     // and emit a false -Wstringop-overread
@@ -116,7 +116,7 @@ TEST_CASE("rcm_ordering of trivial matrices", "[ordering]") {
     CHECK(is_permutation_of_0_to_n(rcm_ordering(CRSMatrix(4, 4, {})), 4)); // no entries at all
 }
 
-TEST_CASE("permute by the identity, and by p then p^-1, gives the matrix back", "[ordering]") {
+TEST_CASE("permute by the identity, and by p then p^-1, gives the matrix back", "[reorder]") {
     const int nx = 7, ny = 5, n = nx * ny;
     std::vector<int> id(n);
     std::iota(id.begin(), id.end(), 0);
@@ -148,7 +148,7 @@ static std::vector<int> shuffled_identity(int n, unsigned seed) {
     return p;
 }
 
-TEST_CASE("is_valid_permutation", "[ordering][vector]") {
+TEST_CASE("is_valid_permutation", "[reorder][vector]") {
     CHECK(is_valid_permutation({}));
     CHECK(is_valid_permutation({0}));
     CHECK(is_valid_permutation({2, 0, 1}));
@@ -157,7 +157,7 @@ TEST_CASE("is_valid_permutation", "[ordering][vector]") {
     CHECK_FALSE(is_valid_permutation({0, -1, 1}));
 }
 
-TEST_CASE("unpermute undoes permute, both ways", "[ordering][vector]") {
+TEST_CASE("unpermute undoes permute, both ways", "[reorder][vector]") {
     const int n = 500;
     const std::vector<int> p = shuffled_identity(n, 7);
     std::vector<double> x(n);
@@ -172,7 +172,7 @@ TEST_CASE("unpermute undoes permute, both ways", "[ordering][vector]") {
     CHECK(permute(std::vector<double>{}, {}).empty());
 }
 
-TEST_CASE("Permuted vectors follow the permuted matrix: P A P^T (P x) = P (A x)", "[ordering][vector]") {
+TEST_CASE("Permuted vectors follow the permuted matrix: P A P^T (P x) = P (A x)", "[reorder][vector]") {
     const int nx = 30, ny = 20, n = nx * ny;
     const CRSMatrix A = grid_laplacian(nx, ny, shuffled_identity(n, 3));
     const std::vector<int> p = shuffled_identity(n, 4);
@@ -186,7 +186,7 @@ TEST_CASE("Permuted vectors follow the permuted matrix: P A P^T (P x) = P (A x)"
     CHECK(diff < 1e-12); // same products, summed in another order
 }
 
-TEST_CASE("Solving in the RCM ordering with block IC0 solves the original system", "[ordering][vector]") {
+TEST_CASE("Solving in the RCM ordering with block IC0 solves the original system", "[reorder][vector]") {
     const int nx = 40, ny = 30, n = nx * ny;
     const CRSMatrix A = grid_laplacian(nx, ny, shuffled_identity(n, 5)); // a badly numbered mesh
     std::vector<double> b(n);
