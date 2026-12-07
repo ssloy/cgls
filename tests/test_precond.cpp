@@ -151,13 +151,14 @@ TEST_CASE("IC0 failures on matrices that are not SPD are reported by cg", "[prec
     CHECK(std::isnan(Minf.L(1, 1)));
     CHECK(Minf.shift == std::vector<double>{0.});
 
-    // indefinite A with a positive diagonal: the pivot (1 + alpha) - 4 / (1 + alpha) is positive once alpha > 1,
-    // so the factor of the shifted matrix exists (alpha = 1.024, the first of 1e-3 * 2^k above 1), M is SPD,
+    // indefinite A with a positive diagonal: the pivot (1 + alpha) - 4 / (1 + alpha) exceeds min_pivot (1 + alpha)
+    // once (1 + alpha)^2 > 4 / (1 - min_pivot), i.e. alpha > 1.031 for min_pivot = 3e-2. So the factor of the shifted
+    // matrix exists (alpha = 2.048, the first of 1e-3 * 2^k above 1.031), M is SPD,
     // and cg detects the indefinite A itself, through p^T A p < 0. Not with b = (1, 1): it is an eigenvector of A
     // (eigenvalue 3), and so of M, so cg converges without ever meeting the eigenvalue -1.
     const CRSMatrix indefinite(2, 2, {{0, 0, 1.}, {0, 1, 2.}, {1, 0, 2.}, {1, 1, 1.}});
     const IC0 Mi(indefinite);
-    CHECK(Mi.shift == std::vector<double>{1.024});
+    CHECK(Mi.shift == std::vector<double>{2.048});
     CHECK(Mi.L(1, 1) > 0.);
     x.clear();
     CHECK(cg(indefinite, {1., 0.}, x, Mi).status == CGStatus::breakdown);

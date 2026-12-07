@@ -48,6 +48,7 @@ namespace cgls {
     // but only at the positions where A's lower triangle has an entry, and drops everything else.
     // L is exactly as sparse as (lower triangle of) A, so applying it is cheap,
     // and M = L L^T is reasonably close to A.
+    // L of IC(0) has the pattern of A's lower triangle, diagonal included, so L and L^T cover exactly A's pattern.
 
     // Consider an example of 4 unknowns on a 2x2 grid ((0,1),(2,3)):
     // A =  4 -1 -1  0  Cholesky L =  2.00  0.00  0.00 0.00
@@ -65,25 +66,24 @@ namespace cgls {
     // Note that it differs from the Cholesky factor not only by its pattern (the fill-in L_21 is dropped) but also by its
     // values: dropping L_21 changes every entry computed from it, here L_22, L_32 and then L_33.
 
-    // N.B. L of IC(0) has the pattern of A's lower triangle, diagonal included, so L and L^T cover exactly A's pattern.
-    //      The diagonal is always in L, even if A doesn't store it. The code adds it so every row ends with its diagonal.
-    //      A missing diagonal counts as 0: A is not SPD, and the factorization reports a breakdown.
-
     // Failures and NaN:
     //  * A pivot a_ii - sum_j L_ij^2 can be <= 0 even for an SPD A, because of the dropped fill-in:
     //    e.g. for a strongly anisotropic diffusion whose strong direction is not aligned with the mesh. The block is then
-    //    factored again with its diagonal scaled by 1 + alpha, alpha = 1e-3, 2e-3, 4e-3... until every pivot is positive (Manteuffel's shifted IC).
-    //    For a large enough alpha the block is diagonally dominant, and IC(0) always succeeds.
+    //    factored again with its diagonal scaled by 1 + alpha, alpha = 1e-3, 2e-3, 4e-3... until every pivot is large enough
+    //    (Manteuffel's shifted IC). For a large enough alpha the block is diagonally dominant, and IC(0) always succeeds.
     //    shift[b] holds the alpha block b needed: 0 when plain IC(0) worked. Only the failing blocks are refactored.
     //    Why not repair the failing pivot alone (replace it by a_ii)? Well, it keeps the row's entries L_ik, which are too large
     //    (that is why the pivot went negative); they feed the rows below, grow, and can overflow. The shift makes every L_ik smaller at once.
+    //  * "Large enough": row i computes pivot = (1 + alpha) a_ii - sum_{j<i} L_ij^2, then L_ii = sqrt(pivot). The test is
+    //    pivot > min_pivot * (1 + alpha) a_ii, not just pivot > 0: the rows above may eat at most 1 - min_pivot of the diagonal.
+    //    A tiny positive pivot is no breakdown, but it makes M^-1 huge in that direction, and M a poor preconditioner.
+    //    Why not the smallest shift that works (e.g. by bisection)? It leaves the pivots just above the threshold, with the same problem.
     //  * The factorization stops on a breakdown when A itself is at fault: a_ii <= 0 or missing (A is not SPD), or a NaN or
     //    inf in the lower triangle of the block. No shift helps then, so none is tried. Every value of L is set to NaN, all blocks included.
     //    An indefinite A with a positive diagonal is not caught here (a shift makes it factorable): cg detects it later, through p^T A p <= 0.
     //  * apply() then fills z with NaN, so cg's first test r^T z > 0 fails: cg returns breakdown after 0 iterations,
     //    with x unchanged. It goes unnoticed when cg never tests r^T z: for b = 0 cg returns before applying M, and when
     //    the initial guess already meets the tolerance it skips the loop. Both cases (hopefully) report "converged".
-    //  * Only the sign of a pivot is tested. A tiny positive pivot is accepted and makes M^-1 huge in that direction.
 
     // Blocks: with block_count > 1, the rows are split into block_count contiguous ranges holding about the same number of entries
     // of A, and each diagonal block of A is factored on its own: the entries of A that couple two different blocks are
@@ -95,15 +95,17 @@ namespace cgls {
         std::vector<int> block_start; // block b is the rows [block_start[b], block_start[b + 1])
         std::vector<double> shift;    // diagonal shift alpha each block needed, 0 for plain IC(0) (see "Failures and NaN" above)
 
+        static constexpr double min_pivot = 3e-2; // a pivot below min_pivot times its (shifted) diagonal entry counts as a failure
+
         explicit IC0(const CRSMatrix &A, int block_count = 1) {
-            split_rows(A, block_count);
-            build_pattern(A); // L = the pattern of the lower triangle of each diagonal block of A, diagonal always stored
-            factor(A);        // fill in the values of the factor, block by block
+            split(A, block_count);  // split the matrix into blocks (fill block_start array)
+            build_pattern(A);       // L = the pattern of the lower triangle of each diagonal block of A, diagonal always stored
+            factor(A);              // fill in the values of the factor, block by block
         }
 
         int nblocks() const { return static_cast<int>(block_start.size()) - 1; }
 
-        // z = (L L^T)^-1 r. r and z may be the same vector: r_i is read before z_i is written.
+        // Compute z = (L L^T)^-1 r, where r and z may be the same vector: r_i is read before z_i is written.
         // L L^T is block diagonal: each block is solved on its own, one block per thread.
         void apply(const std::vector<double> &r, std::vector<double> &z) const {
             assert(static_cast<int>(r.size()) == L.nrows && static_cast<int>(z.size()) == L.nrows);
@@ -113,7 +115,7 @@ namespace cgls {
         }
 
     private:
-        // Solves L_b L_b^T z_b = r_b for the block b: it only reads and writes the rows of the block.
+        // Solve L_b L_b^T z_b = r_b for the block b.
         void apply_block(int b, const std::vector<double> &r, std::vector<double> &z) const {
             const int first = block_start[b], last = block_start[b + 1];
             for (int i = first; i < last; ++i) { // forward substitution L y = r, y stored in z: row by row
@@ -132,7 +134,7 @@ namespace cgls {
         }
 
         // Splits the rows into block_count contiguous ranges holding about the same number of entries of A (some may be empty).
-        void split_rows(const CRSMatrix &A, int block_count) {
+        void split(const CRSMatrix &A, int block_count) {
             assert(block_count >= 1 && "IC0: there must be at least one block");
             block_count = std::max(block_count, 1); // release builds: fall back to plain IC(0) rather than to no block at all
             block_start.assign(block_count + 1, A.nrows);
@@ -142,8 +144,9 @@ namespace cgls {
             }
         }
 
-        // Sets the pattern of L: the lower triangle of each diagonal block of A. Row i holds the columns of A left of the
-        // diagonal and inside its block, then the diagonal itself, stored even if A lacks it.
+        // Sets the pattern of L: the lower triangle of each diagonal block of A. Row i holds the columns of A left of the diagonal and inside its block, then the diagonal itself, stored even if A lacks it.
+        // N.B. The last phrase is important: the diagonal is always in L, even if A doesn't store it. The code adds it so every row ends with its diagonal.
+        //      A missing diagonal counts as 0: A is not SPD, and the factorization reports a breakdown.
         void build_pattern(const CRSMatrix &A) {
             assert(A.is_symmetric(1e-12) && "IC0: the matrix must be symmetric (up to rounding)");
             const int n = A.nrows;
@@ -223,7 +226,7 @@ namespace cgls {
             return false; // unreachable for finite values: (1 + alpha) a_ii outgrows the rest of its row
         }
 
-        // IC(0) of the values copied into block b; false as soon as a pivot is not positive (NaN and -inf included).
+        // IC(0) of the values copied into block b; false as soon as a pivot is too small (NaN and -inf included).
         bool try_factor_block(int b) {
             for (int i = block_start[b]; i < block_start[b + 1]; ++i) { // rows top to bottom
                 const int d = L.offset[i + 1] - 1;      // the diagonal entry of row i, always the last slot
@@ -241,10 +244,10 @@ namespace cgls {
                     }
                     L.val[e] = (L.val[e] - s) / L.val[kd]; // L_kk > 0: row k's pivot was positive
                 }
-                double pivot = L.val[d];
+                double pivot = L.val[d]; // (1 + alpha) a_ii, the diagonal entry copied from A
                 for (int e = L.offset[i]; e < d; ++e)
                     pivot -= L.val[e] * L.val[e];
-                if (!(pivot > 0)) // written this way to also catch NaN, which fails every comparison
+                if (!(pivot > min_pivot * L.val[d])) // written this way to also catch NaN, which fails every comparison
                     return false;
                 L.val[d] = std::sqrt(pivot);
             }

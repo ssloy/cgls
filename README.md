@@ -12,7 +12,7 @@ It comes with a Jacobi and an incomplete Cholesky (IC(0)) preconditioner, as wel
 |---|---|
 | `Jacobi(A)` (the default) | small systems, or when the setup must be minimal: nearly free to build, multithreaded |
 | `IC0(A)` | far fewer iterations than Jacobi, but its triangular solves are sequential |
-| `IC0(B, 4)` on the RCM-ordered `B` | large systems: IC(0) quality, multithreaded |
+| `IC0(B, 8)` on the RCM-ordered `B` | large systems: IC(0) quality, multithreaded |
 
 If you fancy that, you can add your own preconditioner. Any type with a `void apply(const std::vector<double> &r, std::vector<double> &z) const` computing `z = M^{-1} r` for a symmetric positive definite `M` can be passed to `cg()` (the `Preconditioner` concept).
 
@@ -84,11 +84,11 @@ then precondition with IC(0) split into a few blocks, which are factored and app
 #include "cgls_precond.h"
 #include <vector>
 
-// Solves A x = b in the RCM ordering, with IC(0) on 4 blocks, and returns x in the original ordering.
+// Solves A x = b in the RCM ordering, with IC(0) on 8 blocks, and returns x in the original ordering.
 cgls::CGResult solve_large(const cgls::CRSMatrix &A, const std::vector<double> &b, std::vector<double> &x) {
     const std::vector<int> perm = cgls::rcm_ordering(A); // perm[new] = old
     const cgls::CRSMatrix B = cgls::permute(A, perm);    // B = P A P^T
-    const cgls::IC0 M(B, 4);                             // 4 blocks: up to 4 threads
+    const cgls::IC0 M(B, 8);                             // 8 blocks: up to 8 threads
 
     std::vector<double> y = x.empty() ? x : cgls::permute(x, perm); // keep the initial guess, if any
     const cgls::CGResult res = cgls::cg(B, cgls::permute(b, perm), y, M);
@@ -124,10 +124,4 @@ ordering once, then refill the values for each solve.
 | `max_iterations` | `max_iter` reached first (default: `2 n`); `x` is the last iterate |
 | `stagnated` | the iterations reached `tol`, but the true residual did not: `tol` is below the attainable accuracy |
 | `breakdown` | `A` or the preconditioner is not positive definite: e.g. a zero or negative diagonal entry, an indefinite `A`, NaN or inf in `A` (in debug builds, a NaN is caught earlier, by the assert on the symmetry of `A`) |
-
-`IC0` handles one case itself: for an SPD matrix that is not an M-matrix (e.g. strongly anisotropic diffusion not
-aligned with the mesh), dropping the fill-in can make a pivot negative. The block is then factored again with its
-diagonal scaled by `1 + alpha`, `alpha` = 1e-3, 2e-3, 4e-3... until every pivot is positive (Manteuffel's shifted IC); `IC0::shift[b]` tells the
-`alpha` block `b` needed (0 for plain IC(0)).
-
 
