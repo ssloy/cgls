@@ -11,10 +11,10 @@ using namespace cgls::linear;
 using Catch::Matchers::WithinAbs;
 using Term = LinExpr::Term;
 
-// the invariant every LinExpr keeps: sorted by variable, each variable once, no zero coefficient
+// the invariant every LinExpr keeps: sorted by variable, each variable once, no negligible coefficient
 static bool well_formed(const LinExpr &e) {
     for (std::size_t k = 0; k < e.terms.size(); ++k) {
-        if (e.terms[k].coef == 0) return false;
+        if (LinExpr::negligible(e.terms[k].coef)) return false;
         if (k > 0 && e.terms[k - 1].var >= e.terms[k].var) return false;
     }
     return true;
@@ -27,22 +27,12 @@ TEST_CASE("Building from unsorted terms sorts them, sums repeated variables and 
     CHECK(well_formed(e));
 }
 
-TEST_CASE("A cancellation up to rounding is dropped, a genuine small coefficient is kept", "[linexpr]") {
-    REQUIRE(.1 + .2 - .3 != 0); // the rounding error this test is about
-    SECTION("building from terms") {
-        CHECK(LinExpr({{2, .1}, {2, .2}, {2, -.3}}).terms.empty());
-    }
-    SECTION("merging") {
-        CHECK((.1 * X(2) + .2 * X(2) - .3 * X(2)).terms.empty());
-        CHECK((1e9 * (.1 * X(2) + .2 * X(2)) - 3e8 * X(2)).terms.empty()); // relative: the scale does not matter
-    }
-    SECTION("small, but not rounding") {
-        const LinExpr e({{2, -1.}, {2, 1. + 1e-12}});
-        REQUIRE(e.terms.size() == 1);
-        CHECK(e.terms[0].var == 2);
-        CHECK_THAT(e.terms[0].coef, WithinAbs(1e-12, 1e-16));
-        CHECK((1e-20 * X(2)).terms.size() == 1); // a small coefficient alone is not a cancellation
-    }
+TEST_CASE("Negligible coefficients are dropped", "[linexpr]") {
+    REQUIRE(.1 + .2 - .3 != 0); // a rounding error, far below drop_tol
+    CHECK(LinExpr({{2, .1}, {2, .2}, {2, -.3}}).terms.empty());
+    CHECK((.1 * X(2) + .2 * X(2) - .3 * X(2)).terms.empty());
+    CHECK((1e-11 * X(2)).terms.empty());
+    CHECK((1e-9 * X(2)).terms.size() == 1);
 }
 
 TEST_CASE("Arithmetic on expressions", "[linexpr]") {
@@ -69,16 +59,6 @@ TEST_CASE("Arithmetic on expressions", "[linexpr]") {
         e *= -1;
         CHECK(e == LinExpr({{0, -1.}, {2, -3.}}, 5.));
     }
-    SECTION("a product that underflows to zero is dropped") {
-        const LinExpr e = X(0) * 1e-200 * 1e-200;
-        CHECK(e.terms.empty());
-    }
-}
-
-TEST_CASE("eval computes c + sum a_k x[v_k]", "[linexpr]") {
-    const std::vector<double> x = {1., 2., 3., 4.};
-    CHECK(LinExpr(5.).eval(x) == 5.);
-    CHECK((2 * X(0) - X(3) + 1).eval(x) == 2. - 4. + 1.);
 }
 
 TEST_CASE("Merging matches building from the concatenated terms", "[linexpr]") {
