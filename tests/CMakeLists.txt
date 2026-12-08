@@ -16,7 +16,8 @@ add_executable(cgls_tests
     test_cg.cpp
     test_least_squares.cpp
     test_reorder.cpp
-    test_precond.cpp)
+    test_precond.cpp
+    test_linexpr.cpp)
 target_link_libraries(cgls_tests PRIVATE cgls::cgls Catch2::Catch2WithMain)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(cgls_tests PRIVATE -Wall -Wextra -Wpedantic)
