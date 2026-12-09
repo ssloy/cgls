@@ -1,6 +1,8 @@
 #pragma once
 
 #include "cg.h"
+#include "linexpr.h"
+#include "nullspace.h"
 #include "sparse.h"
 
 #include <algorithm>
@@ -76,6 +78,122 @@ namespace cgls {
         mult_transpose(A, b, Atb);
         return cg(gram(A), Atb, x, opt);
     }
+
+    // Linear least squares with linear equality constraints: min ||A x - b||^2 subject to C x = d.
+    // The rows of A x - b (the energy terms) and of C x = d (the constraints) are given one at a time,
+    // as linear expressions over the variables x_0, ..., x_{n-1}:
+    //
+    //     using namespace cgls::linear;
+    //     LeastSquares ls(3);
+    //     ls.fix(0, 17.);                     // the constraint x_0 = 17
+    //     ls.add_constraint(X(1) - 2 * X(2)); // the constraint x_1 = 2 x_2
+    //     ls.add_to_energy(X(1) - 7.);        // the energy term x_1 - 7
+    //     ls.add_to_energy(X(2) - X(0));      // the energy term x_2 - x_0
+    //     ls.solve();                         // the solution is in ls.X
+    //
+    // The constraints come first: the NullSpaceBuilder solves them, x = K y + x0 for any values y of the free variables.
+    // The problem becomes min ||A K y - (b - A x0)||^2: each energy term, rewritten over y, is added at once to its normal equations.
+    // Neither A nor A K is stored, so the memory does not grow with the number of terms: fitting a few parameters to many points only takes a small normal matrix.
+    //
+    // How it is built:
+    //  * The constraints are eliminated (x = K y + x0), neither penalized nor handled by Lagrange multipliers: they hold exactly,
+    //    and the normal equations over y have a symmetric positive semidefinite matrix and are consistent, which cg can solve.
+    //  * A^T A is a list of rows, each sorted by column. A term over t free variables touches t rows, and one pass along each row
+    //    merges its t products in: no search per product. Its memory is set by which variables share a term, not by how many terms there are.
+    //  * solve() leaves out the free variables that no term depends on (they keep their value in X), copies the other rows into a CRS
+    //    and calls cg(): choosing a numbering, the threads or the preconditioner is the solver's job, not this one's.
+    //  * A^T A and A^T b are kept: more energy terms can follow a solve(), and the next solve() starts from the last solution.
+    struct LeastSquares {
+        std::vector<double> X;         // the variables: the initial guess before solve(), the solution after
+        NullSpaceBuilder nullspace;    // the constraints
+        NullSpaceBuilder::Basis basis; // x = K y + x0, built by the first energy term (or solve()): the constraints are final then
+
+        // the normal equations (A K)^T A K y = (A K)^T (b - A x0), one row per free variable, i.e. per column of K
+        std::vector<std::vector<CRSMatrix::Entry>> AtA; // row k, sorted by column
+        std::vector<double> Atb;
+
+        explicit LeastSquares(int nvars) : X(nvars, 0.), nullspace(nvars) {}
+
+        NullSpaceBuilder::Status add_constraint(const LinExpr &c) { // c = 0
+            assert(basis.x0.empty() && "LeastSquares: the constraints must come before the energy terms");
+            return nullspace.add_constraint(c);
+        }
+        NullSpaceBuilder::Status fix(int i, double value) { return add_constraint(linear::X(i) - value); } // x_i = value
+
+        void add_to_energy(const LinExpr &e) { // a row of A x - b
+            make_basis();
+            std::vector<LinExpr::Term> terms; // e = a x + c becomes e(K y + x0) = (a K) y + (a x0 + c)
+            double constant = e.constant;
+            for (const auto [i, a] : e.terms) {
+                for (const auto [k, v] : basis.K.row(i)) terms.push_back({k, a * v});
+                constant += a * basis.x0[i];
+            }
+            const LinExpr r(std::move(terms), constant); // the row of A K is r.terms, the entry of b - A x0 is -r.constant
+            for (const auto [k, ak] : r.terms) {
+                std::vector<CRSMatrix::Entry> &row = AtA[k]; // gets a_k a_l in column l for every (l, a_l) of r: both sorted by column, one pass merges them
+                auto it = row.begin();
+                for (const auto [l, al] : r.terms) {
+                    while (it != row.end() && it->col < l) ++it;
+                    if (it == row.end() || it->col != l) it = row.insert(it, {l, 0.});
+                    (it++)->val += ak * al;
+                }
+                Atb[k] -= ak * r.constant;
+            }
+        }
+
+        // Minimizes ||A x - b||^2 over the free variables y, starting from their value in X, then computes x = K y + x0.
+        // The free variables that no energy term depends on keep their value; the others are the unknowns of the normal equations,
+        // solved by Jacobi-preconditioned CG. As in least_squares(), opt.tol and the returned residual refer to the normal equations.
+        CGResult solve(const CGOptions &opt = {}) {
+            make_basis();
+            const int n = static_cast<int>(X.size());
+            std::vector<double> y; // the free variables, in the order of the columns of K
+            for (int i = 0; i < n; ++i)
+                if (!nullspace.leading[i]) y.push_back(X[i]);
+
+            // The unknowns are the free variables that some energy term depends on: an empty row of AtA would make Jacobi break down.
+            // Unknown u is column var[u] of K, and column k is unknown[k].
+            std::vector<int> var, unknown(AtA.size(), -1);
+            for (int k = 0; k < static_cast<int>(AtA.size()); ++k)
+                if (!AtA[k].empty()) {
+                    unknown[k] = static_cast<int>(var.size());
+                    var.push_back(k);
+                }
+            const int m = static_cast<int>(var.size());
+
+            // the normal equations over the unknowns: their rows of AtA, copied into a CRS (still sorted, as unknown[] is increasing)
+            CRSMatrix N;
+            N.nrows = N.ncols = m;
+            N.offset.assign(m + 1, 0);
+            for (int u = 0; u < m; ++u)
+                N.offset[u + 1] = N.offset[u] + static_cast<int>(AtA[var[u]].size());
+            N.col.reserve(N.offset[m]);
+            N.val.reserve(N.offset[m]);
+            std::vector<double> rhs(m), sol(m); // the right-hand side, and the solution, starting from y
+            for (int u = 0; u < m; ++u) {
+                for (const auto [l, v] : AtA[var[u]]) {
+                    N.col.push_back(unknown[l]); // AtA is symmetric: a column of a nonempty row is a nonempty row too
+                    N.val.push_back(v);
+                }
+                rhs[u] = Atb[var[u]];
+                sol[u] = y[var[u]];
+            }
+
+            const CGResult res = cg(N, rhs, sol, opt);
+            for (int u = 0; u < m; ++u) y[var[u]] = sol[u];
+            basis.K.mult(y, X);
+            for (int i = 0; i < n; ++i) X[i] += basis.x0[i];
+            return res;
+        }
+
+    private:
+        void make_basis() { // once the constraints are final: x = K y + x0, and the normal equations over y
+            if (!basis.x0.empty()) return;
+            basis = nullspace.basis();
+            AtA.resize(basis.K.ncols);
+            Atb.assign(basis.K.ncols, 0.);
+        }
+    };
 
 } // namespace cgls
 

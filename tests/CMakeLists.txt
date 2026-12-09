@@ -11,15 +11,12 @@ if(NOT Catch2_FOUND)
 endif()
 include(Catch)
 
-add_executable(cgls_tests
-    test_sparse.cpp
-    test_cg.cpp
-    test_least_squares.cpp
-    test_reorder.cpp
-    test_precond.cpp)
-target_link_libraries(cgls_tests PRIVATE cgls::cgls Catch2::Catch2WithMain)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(cgls_tests PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
-catch_discover_tests(cgls_tests)
+# one executable per test file: each suite builds and runs on its own
+foreach(name sparse cg least_squares reorder precond linexpr nullspace)
+    add_executable(cgls_test_${name} test_${name}.cpp)
+    target_link_libraries(cgls_test_${name} PRIVATE cgls::cgls Catch2::Catch2WithMain)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(cgls_test_${name} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    catch_discover_tests(cgls_test_${name})
+endforeach()
