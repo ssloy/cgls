@@ -149,7 +149,7 @@ namespace cgls {
             const int n = static_cast<int>(X.size());
             std::vector<double> y; // the free variables, in the order of the columns of K
             for (int i = 0; i < n; ++i)
-                if (nullspace.is_free(i)) y.push_back(X[i]);
+                if (!nullspace.leading[i]) y.push_back(X[i]);
 
             // The unknowns are the free variables that some energy term depends on: an empty row of AtA would make Jacobi break down.
             // Unknown u is column var[u] of K, and column k is unknown[k].

@@ -21,7 +21,7 @@ static double value(const LinExpr &c, const std::vector<double> &x) {
 static int count_free(const NullSpaceBuilder &ns) {
     int n = 0;
     for (int i = 0; i < static_cast<int>(ns.H.size()); ++i)
-        n += ns.is_free(i);
+        n += !ns.leading[i];
     return n;
 }
 
@@ -29,9 +29,9 @@ TEST_CASE("The pivot is the variable of lowest priority", "[nullspace]") {
     NullSpaceBuilder ns(3);
     ns.priority = {2, 0, 1};
     REQUIRE(ns.add_constraint(X(0) + 2 * X(1) - X(2) - 4) == Status::success);
-    CHECK(ns.is_free(0));
-    CHECK(!ns.is_free(1));
-    CHECK(ns.is_free(2));
+    CHECK(!ns.leading[0]);
+    CHECK(ns.leading[1]);
+    CHECK(!ns.leading[2]);
     CHECK(ns.H[1] == LinExpr({{0, -.5}, {2, .5}}, 2.)); // x1 = 2 - x0 / 2 + x2 / 2
 }
 
@@ -103,7 +103,7 @@ TEST_CASE("x = K y + x0 satisfies every constraint, whatever y", "[nullspace]") 
     CHECK(K.ncols == n - nsuccess);
     for (const LinExpr &h : ns.H) // every row is rewritten over the free variables
         for (const auto [j, b] : h.terms)
-            CHECK(ns.is_free(j));
+            CHECK(!ns.leading[j]);
 
     std::uniform_real_distribution<double> uniform(-1., 1.);
     for (int trial = 0; trial < 3; ++trial) {
