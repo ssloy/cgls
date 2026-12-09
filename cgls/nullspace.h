@@ -44,13 +44,19 @@ namespace cgls {
 
         bool is_free(int i) const { return H[i].terms.size() == 1 && H[i].terms.front().var == i; }
 
+        // true if H[i] refers only to free variables (a free row, or a leading row already rewritten):
+        // leading_to_free would rebuild it unchanged, so it is skipped
+        bool is_final(int i) const {
+            return std::ranges::all_of(H[i].terms, [this](const LinExpr::Term &t) { return is_free(t.var); });
+        }
+
         // v rewritten over the free variables
         LinExpr leading_to_free(const LinExpr &v) {
             std::vector<LinExpr::Term> terms;
             double constant = v.constant;
             for (const auto [i, a] : v.terms) {
                 assert(i < static_cast<int>(H.size()));
-                if (!is_free(i))
+                if (!is_final(i))
                     H[i] = leading_to_free(H[i]); // path compression
                 for (const auto [j, b] : H[i].terms)
                     terms.push_back({j, a * b});
@@ -95,7 +101,8 @@ namespace cgls {
             K.offset.assign(n + 1, 0);
             std::vector<double> x0(n);
             for (int i = 0; i < n; ++i) {
-                H[i] = leading_to_free(H[i]);
+                if (!is_final(i))
+                    H[i] = leading_to_free(H[i]);
                 for (const auto [j, b] : H[i].terms) {
                     assert(column[j] >= 0 && "basis: a rewritten row refers to a leading variable");
                     K.col.push_back(column[j]);
