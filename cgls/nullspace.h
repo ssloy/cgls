@@ -87,15 +87,24 @@ namespace cgls {
             for (int i = 0; i < n; ++i)
                 if (is_free(i)) column[i] = nfree++;
 
-            std::vector<Triplet> K;
+            // K is filled row by row, directly in CRS: the terms of H[i] are sorted and unique, and column[] keeps their order,
+            // so the column indices of each row come out strictly increasing, as CRSMatrix requires
+            CRSMatrix K;
+            K.nrows = n;
+            K.ncols = nfree;
+            K.offset.assign(n + 1, 0);
             std::vector<double> x0(n);
             for (int i = 0; i < n; ++i) {
                 H[i] = leading_to_free(H[i]);
-                for (const auto [j, b] : H[i].terms)
-                    K.push_back({i, column[j], b});
+                for (const auto [j, b] : H[i].terms) {
+                    assert(column[j] >= 0 && "basis: a rewritten row refers to a leading variable");
+                    K.col.push_back(column[j]);
+                    K.val.push_back(b);
+                }
                 x0[i] = H[i].constant;
+                K.offset[i + 1] = static_cast<int>(K.col.size());
             }
-            return {CRSMatrix(n, nfree, K), std::move(x0)};
+            return {std::move(K), std::move(x0)};
         }
     };
 
