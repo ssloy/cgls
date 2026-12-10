@@ -2,8 +2,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <random>
+#include <utility>
 #include <vector>
 
 using namespace cgls;
@@ -79,6 +81,48 @@ TEST_CASE("Redundant and impossible constraints change nothing", "[nullspace]") 
     CHECK(ns.add_constraint(2 * X(2) - 2 * X(0) - 4) == Status::redundant);
     CHECK(ns.add_constraint(X(0) - X(2)) == Status::impossible);
     CHECK(count_free(ns) == 1);
+}
+
+TEST_CASE("test() returns what add_constraint() would, without adding the constraint", "[nullspace]") {
+    NullSpaceBuilder ns(4);
+    REQUIRE(ns.add_constraint(X(0) - X(1) + 1) == Status::success); // x0 = x1 - 1
+    REQUIRE(ns.add_constraint(X(1) - X(2) + 1) == Status::success); // x1 = x2 - 1
+    const std::vector<bool> leading = ns.leading;
+    CHECK(ns.test(X(0) - X(2) + 2) == Status::redundant); // x0 = x2 - 2 is implied
+    CHECK(ns.test(X(0) - X(2)) == Status::impossible);
+    CHECK(ns.test(X(0) - X(3)) == Status::success);
+    CHECK(ns.test(LinExpr()) == Status::redundant);    // 0 = 0
+    CHECK(ns.test(LinExpr(1.)) == Status::impossible); // 1 = 0
+    CHECK(ns.leading == leading);                      // nothing was added
+
+    REQUIRE(ns.add_constraint(X(0) - X(3)) == Status::success);
+    CHECK(ns.test(X(0) - X(3)) == Status::redundant); // now it is implied
+    CHECK(count_free(ns) == 1);
+}
+
+TEST_CASE("test() agrees with add_constraint() on random constraints, and changes no outcome", "[nullspace]") {
+    std::mt19937 gen(2);
+    const int n = 300;
+    std::uniform_int_distribution<int> var(0, n - 1), len(1, 5), coef(-2, 2);
+
+    NullSpaceBuilder ns(n), twin(n); // the same constraints, but only ns tests each one before adding it
+    std::vector<std::pair<LinExpr, Status>> added;
+    for (int k = 0; k < 250; ++k) {
+        std::vector<LinExpr::Term> terms(len(gen));
+        for (LinExpr::Term &t : terms)
+            t = {var(gen), static_cast<double>(coef(gen))};
+        const LinExpr c(terms, coef(gen));
+        const Status s = ns.test(c);
+        CHECK(ns.add_constraint(c) == s); // in particular, test() did not add a successful c: it would be redundant now
+        CHECK(twin.add_constraint(c) == s);
+        added.push_back({c, s});
+    }
+    for (const Status s : {Status::success, Status::redundant, Status::impossible}) // every case occurs
+        CHECK(std::ranges::count(added, s, &std::pair<LinExpr, Status>::second) > 0);
+    CHECK(ns.leading == twin.leading); // the same pivots
+
+    for (const auto &[c, s] : added) // once added, a constraint is implied, unless it was impossible
+        CHECK(ns.test(c) == (s == Status::impossible ? Status::impossible : Status::redundant));
 }
 
 TEST_CASE("x = K y + x0 satisfies every constraint, whatever y", "[nullspace]") {

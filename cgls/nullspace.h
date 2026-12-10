@@ -53,6 +53,15 @@ namespace cgls {
             return LinExpr(std::move(terms), constant);
         }
 
+        // whether the constraint c = 0 is redundant, impossible, or neither (success): what add_constraint(c) would return, but without actually adding c to H 
+        // some stale rows of H may still be rewritten due to path compression
+        Status test(const LinExpr &c) {
+            const LinExpr v = leading_to_free(c);
+            if (v.terms.empty())
+                return LinExpr::negligible(v.constant) ? Status::redundant : Status::impossible;
+            return Status::success;
+        }
+
         // add the constraint c = 0
         Status add_constraint(const LinExpr &c) {
             LinExpr v = leading_to_free(c);
