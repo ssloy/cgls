@@ -83,7 +83,7 @@ namespace cgls {
     // The rows of A x - b (the energy terms) and of C x = d (the constraints) are given one at a time,
     // as linear expressions over the variables x_0, ..., x_{n-1}:
     //
-    //     using namespace cgls::linear;
+    //     using namespace cgls::variables;
     //     LeastSquares ls(3);
     //     ls.fix(0, 17.);                     // the constraint x_0 = 17
     //     ls.add_constraint(X(1) - 2 * X(2)); // the constraint x_1 = 2 x_2
@@ -118,7 +118,7 @@ namespace cgls {
             assert(basis.x0.empty() && "LeastSquares: the constraints must come before the energy terms");
             return nullspace.add_constraint(c);
         }
-        NullSpaceBuilder::Status fix(int i, double value) { return add_constraint(linear::X(i) - value); } // x_i = value
+        NullSpaceBuilder::Status fix(int i, double value) { return add_constraint(variables::X(i) - value); } // x_i = value
 
         void add_to_energy(const LinExpr &e) { // a row of A x - b
             make_basis();

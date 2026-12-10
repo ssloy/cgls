@@ -202,7 +202,7 @@ TEST_CASE("An unused unknown is reported as a breakdown", "[least_squares]") {
 
 
 TEST_CASE("LeastSquares: fixed variables and independent terms", "[least_squares]") {
-    using namespace cgls::linear;
+    using namespace cgls::variables;
     LeastSquares ls(3);
     ls.fix(0, 17.);
     ls.add_to_energy(X(1) - 7.);
@@ -214,7 +214,7 @@ TEST_CASE("LeastSquares: fixed variables and independent terms", "[least_squares
 }
 
 TEST_CASE("LeastSquares: constraints, then energy terms", "[least_squares]") {
-    using namespace cgls::linear;
+    using namespace cgls::variables;
     LeastSquares ls(4);
     CHECK(ls.add_constraint(X(0) + X(1) + X(2) - X(3) - 1) == NullSpaceBuilder::Status::success);
     CHECK(ls.add_constraint(X(0) - X(1) + X(2) + X(3) - 3) == NullSpaceBuilder::Status::success);
@@ -230,7 +230,7 @@ TEST_CASE("LeastSquares: constraints, then energy terms", "[least_squares]") {
 }
 
 TEST_CASE("LeastSquares: A^T A does not grow with the number of terms", "[least_squares]") {
-    using namespace cgls::linear;
+    using namespace cgls::variables;
     std::mt19937 gen(1);
     std::uniform_real_distribution<double> uniform(-1., 1.);
     LeastSquares ls(3);
@@ -250,7 +250,7 @@ TEST_CASE("LeastSquares: A^T A does not grow with the number of terms", "[least_
 }
 
 TEST_CASE("LeastSquares: a variable that neither the energy nor the constraints use keeps its value", "[least_squares]") {
-    using namespace cgls::linear;
+    using namespace cgls::variables;
     LeastSquares ls(4);
     ls.X = {0., 0., 5., 0.};
     REQUIRE(ls.add_constraint(X(3) - X(1) - 1) == NullSpaceBuilder::Status::success);
@@ -267,7 +267,7 @@ TEST_CASE("LeastSquares: a variable that neither the energy nor the constraints 
 
 TEST_CASE("LeastSquares: a variable outside the energy keeps its value even when A^T b = 0", "[least_squares]") {
     // cg returns 0 at once when its right-hand side is 0
-    using namespace cgls::linear;
+    using namespace cgls::variables;
     LeastSquares ls(3);
     ls.X = {1., 2., 5.};
     ls.add_to_energy(X(0) - X(1));
@@ -279,7 +279,7 @@ TEST_CASE("LeastSquares: a variable outside the energy keeps its value even when
 TEST_CASE("LeastSquares: an energy that does not determine every unknown", "[least_squares]") {
     // The terms x_{i+1} - x_i - 1 determine the differences only: the normal matrix is singular, but the system is consistent,
     // and CG stays in the range of the matrix: no breakdown.
-    using namespace cgls::linear;
+    using namespace cgls::variables;
     const int n = 50;
     LeastSquares ls(n);
     for (int i = 0; i < n; ++i) ls.X[i] = std::sin(i);
@@ -291,7 +291,7 @@ TEST_CASE("LeastSquares: an energy that does not determine every unknown", "[lea
 
 TEST_CASE("LeastSquares: terms added after solve() count in the next solve()", "[least_squares]") {
     // A^T A and A^T b are kept: fitting a line in two batches gives the fit of all the points at once
-    using namespace cgls::linear;
+    using namespace cgls::variables;
     auto term = [](int k) {
         const double t = 0.1 * k;
         return X(0) + t * X(1) - (2. - 0.5 * t + 0.1 * std::sin(7. * k));

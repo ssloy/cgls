@@ -9,7 +9,7 @@
 #include <vector>
 
 using namespace cgls;
-using namespace cgls::linear;
+using namespace cgls::variables;
 using Status = NullSpaceBuilder::Status;
 
 // c + sum_k a_k x[v_k]

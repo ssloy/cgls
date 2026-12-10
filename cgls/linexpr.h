@@ -11,7 +11,7 @@ namespace cgls {
 
     // A linear expression c + sum_k a_k x_{v_k}: a constant plus a list of (variable, coefficient) terms.
     // It is the input language of the least-squares front-ends: an energy term or a constraint is written as a LinExpr,
-    // e.g. using namespace cgls::linear; 2 * X(0) - X(3) + 1.
+    // e.g. using namespace cgls::variables; 2 * X(0) - X(3) + 1.
     //
     // Invariant: the terms are sorted by variable, each variable appears once, and no coefficient is negligible,
     // i.e. below drop_tol in absolute value: e.g. 0.1 X(0) + 0.2 X(0) - 0.3 X(0) gives no term.
@@ -91,7 +91,7 @@ namespace cgls {
         bool operator==(const LinExpr &) const = default;
     };
 
-    namespace linear {
+    namespace variables {
         inline LinExpr X(int i) { // the variable x_i
             assert(i >= 0);
             return LinExpr({{i, 1.}});

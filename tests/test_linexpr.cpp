@@ -7,7 +7,7 @@
 #include <vector>
 
 using namespace cgls;
-using namespace cgls::linear;
+using namespace cgls::variables;
 using Catch::Matchers::WithinAbs;
 using Term = LinExpr::Term;
 

@@ -28,12 +28,12 @@ namespace cgls {
 
         explicit NullSpaceBuilder(int nvars, unsigned seed = 1337) : H(nvars), leading(nvars, false), priority(nvars) {
             for (int i = 0; i < nvars; ++i)
-                H[i] = linear::X(i);
+                H[i] = variables::X(i);
             std::iota(priority.begin(), priority.end(), 0);
             std::shuffle(priority.begin(), priority.end(), std::mt19937(seed));
         }
 
-        // true if H[i] refers to a leading variable, i.e. leading_to_free must rewrite it
+        // true if H[i] refers to a leading variable, i.e. leading_to_free() must rewrite it
         bool is_stale(int i) const {
             return std::ranges::any_of(H[i].terms, [this](const LinExpr::Term &t) { return leading[t.var]; });
         }
