@@ -83,6 +83,25 @@ TEST_CASE("Redundant and impossible constraints change nothing", "[nullspace]") 
     CHECK(count_free(ns) == 1);
 }
 
+TEST_CASE("Redundant and impossible constraints are told apart, whatever the units", "[nullspace]") {
+    for (const double unit : {1e-12, 1., 1e6}) {
+        NullSpaceBuilder ns(1001);
+        std::mt19937 gen(3);
+        std::uniform_real_distribution<double> step(.5 * unit, unit);
+        double sum = 0;
+        for (int i = 0; i < 1000; ++i) { // x_{i+1} = x_i + d_i
+            const double d = step(gen);
+            REQUIRE(ns.add_constraint(X(i + 1) - X(i) - d) == Status::success);
+            sum += d;
+        }
+        CHECK(ns.test(X(1000) - X(0) - sum) == Status::redundant); // implied, up to rounding errors
+        CHECK(ns.test(X(1000) - X(0) - sum * (1 + 1e-6)) == Status::impossible);
+
+        NullSpaceBuilder pair(2);
+        CHECK(pair.add_constraint(unit * X(0) - unit * X(1)) == Status::success); // x_0 = x_1, written in some unit
+    }
+}
+
 TEST_CASE("test() returns what add_constraint() would, without adding the constraint", "[nullspace]") {
     NullSpaceBuilder ns(4);
     REQUIRE(ns.add_constraint(X(0) - X(1) + 1) == Status::success); // x0 = x1 - 1

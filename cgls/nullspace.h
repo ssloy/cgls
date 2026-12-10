@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <numeric>
 #include <random>
 #include <utility>
@@ -40,8 +41,9 @@ namespace cgls {
 
         // rewrite v in terms of free variables; do path compression while at it
         LinExpr leading_to_free(const LinExpr &v) {
-            std::vector<LinExpr::Term> terms;
-            double constant = v.constant;
+            std::vector<LinExpr::Term> terms; // unmerged terms, summed by the constructor of LinExpr, which drops the eventual cancellations
+            double constant  = v.constant;    // summed here, the same way
+            double magnitude = std::abs(v.constant);
             for (const auto [i, a] : v.terms) {
                 assert(i < static_cast<int>(H.size()));
                 if (is_stale(i))
@@ -49,7 +51,10 @@ namespace cgls {
                 for (const auto [j, b] : H[i].terms)
                     terms.push_back({j, a * b});
                 constant += a * H[i].constant;
+                magnitude += std::abs(a * H[i].constant);
             }
+            if (LinExpr::cancelled(constant, magnitude))
+                constant = 0;
             return LinExpr(std::move(terms), constant);
         }
 
@@ -58,7 +63,7 @@ namespace cgls {
         Status test(const LinExpr &c) {
             const LinExpr v = leading_to_free(c);
             if (v.terms.empty())
-                return LinExpr::negligible(v.constant) ? Status::redundant : Status::impossible;
+                return v.constant == 0 ? Status::redundant : Status::impossible;
             return Status::success;
         }
 
@@ -66,7 +71,7 @@ namespace cgls {
         Status add_constraint(const LinExpr &c) {
             LinExpr v = leading_to_free(c);
             if (v.terms.empty())
-                return LinExpr::negligible(v.constant) ? Status::redundant : Status::impossible;
+                return v.constant == 0 ? Status::redundant : Status::impossible;
             const auto pivot = std::ranges::min_element(v.terms, {}, [this](const LinExpr::Term &t) { return priority[t.var]; });
             const int i = pivot->var;
             const double a = pivot->coef;

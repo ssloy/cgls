@@ -11,10 +11,10 @@ using namespace cgls::variables;
 using Catch::Matchers::WithinAbs;
 using Term = LinExpr::Term;
 
-// the invariant every LinExpr keeps: sorted by variable, each variable once, no negligible coefficient
+// the invariant every LinExpr keeps: sorted by variable, each variable once, no zero coefficient
 static bool well_formed(const LinExpr &e) {
     for (std::size_t k = 0; k < e.terms.size(); ++k) {
-        if (LinExpr::negligible(e.terms[k].coef)) return false;
+        if (e.terms[k].coef == 0) return false;
         if (k > 0 && e.terms[k - 1].var >= e.terms[k].var) return false;
     }
     return true;
@@ -27,12 +27,14 @@ TEST_CASE("Building from unsorted terms sorts them, sums repeated variables and 
     CHECK(well_formed(e));
 }
 
-TEST_CASE("Negligible coefficients are dropped", "[linexpr]") {
-    REQUIRE(.1 + .2 - .3 != 0); // a rounding error, far below drop_tol
-    CHECK(LinExpr({{2, .1}, {2, .2}, {2, -.3}}).terms.empty());
-    CHECK((.1 * X(2) + .2 * X(2) - .3 * X(2)).terms.empty());
-    CHECK((1e-11 * X(2)).terms.empty());
-    CHECK((1e-9 * X(2)).terms.size() == 1);
+TEST_CASE("A cancellation gives zero, whatever the units", "[linexpr]") {
+    for (const double unit : {0x1p-40, 1., 0x1p40}) { // about 1e-12, 1 and 1e12: powers of 2 scale the rounding errors exactly
+        REQUIRE(.1 * unit + .2 * unit - .3 * unit != 0); // a rounding error
+        CHECK(LinExpr({{2, .1 * unit}, {2, .2 * unit}, {2, -.3 * unit}}).terms.empty());
+        CHECK((.1 * unit * X(2) + .2 * unit * X(2) - .3 * unit * X(2)).terms.empty());
+        CHECK((X(2) + .1 * unit + .2 * unit - .3 * unit).constant == 0);
+        CHECK((.1 * unit * X(2)).terms.size() == 1); // a small coefficient is not a residue
+    }
 }
 
 TEST_CASE("Arithmetic on expressions", "[linexpr]") {
