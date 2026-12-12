@@ -18,9 +18,9 @@ namespace cgls {
     // N.B.: reduced variables y form a subset of original variables x.
     struct NullSpaceBuilder {
         enum class Status {
-            success,   // the pivot of the constraint became leading
-            redundant, // the constraint reduces to 0 = 0, nothing changes
-            impossible // the constraint reduces to 0 = c with c != 0, nothing changes
+            success    = 0, // the pivot of the constraint became leading
+            redundant  = 1, // the constraint reduces to 0 = 0, nothing changes
+            impossible = 2  // the constraint reduces to 0 = c with c != 0, nothing changes
         };
 
         std::vector<LinExpr> H;    // H[i]: x_i as an affine expression
@@ -90,7 +90,7 @@ namespace cgls {
             std::vector<double> x0; // n
         };
 
-        // compute the basis (well duh); the method is not constant because it rewrites all stale rows of H (he builder stays usable)
+        // compute the basis (well duh); the method is not constant because it rewrites all stale rows of H (the builder stays usable)
         Basis basis() {
             const int n = static_cast<int>(H.size());
             std::vector<int> column(n, -1); // the column of K of each free variable
