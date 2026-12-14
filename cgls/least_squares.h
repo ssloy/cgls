@@ -76,7 +76,7 @@ namespace cgls {
         assert(static_cast<int>(b.size()) == A.nrows && "least_squares: b has the wrong size");
         std::vector<double> Atb;
         mult_transpose(A, b, Atb);
-        return cg(gram(A), Atb, x, opt);
+        return cg_jacobi(gram(A), Atb, x, opt);
     }
 
     // Linear least squares with linear equality constraints: min ||A x - b||^2 subject to C x = d.
@@ -100,13 +100,13 @@ namespace cgls {
     //    and the normal equations over y have a symmetric positive semidefinite matrix and are consistent, which cg can solve.
     //  * A^T A is a list of rows, each sorted by column. A term over t free variables touches t rows, and one pass along each row
     //    merges its t products in: no search per product. Its memory is set by which variables share a term, not by how many terms there are.
-    //  * solve() leaves out the free variables that no term depends on (they keep their value in X), copies the other rows into a CRS
-    //    and calls cg(): choosing a numbering, the threads or the preconditioner is the solver's job, not this one's.
-    //  * A^T A and A^T b are kept: more energy terms can follow a solve(), and the next solve() starts from the last solution.
+    //  * solve_jacobi() and solve_ic0() leave out the free variables that no term depends on (they keep their value in X), copy the
+    //    other rows into a CRS and call cg_jacobi() or cg_ic0(): choosing a numbering, the threads or the preconditioner is the solver's job.
+    //  * A^T A and A^T b are kept: more energy terms can follow a solve, and the next solve starts from the last solution.
     struct LeastSquares {
-        std::vector<double> X;         // the variables: the initial guess before solve(), the solution after
+        std::vector<double> X;         // the variables: the initial guess before a solve, the solution after
         NullSpaceBuilder nullspace;    // the constraints
-        NullSpaceBuilder::Basis basis; // x = K y + x0, built by the first energy term (or solve()): the constraints are final then
+        NullSpaceBuilder::Basis basis; // x = K y + x0, built by the first energy term (or a solve): the constraints are final then
 
         // the normal equations (A K)^T A K y = (A K)^T (b - A x0), one row per free variable, i.e. per column of K
         std::vector<std::vector<CRSMatrix::Entry>> AtA; // row k, sorted by column
@@ -118,7 +118,10 @@ namespace cgls {
             assert(basis.x0.empty() && "LeastSquares: the constraints must come before the energy terms");
             return nullspace.add_constraint(c);
         }
-        NullSpaceBuilder::Status fix(int i, double value) { return add_constraint(variables::X(i) - value); } // x_i = value
+
+        NullSpaceBuilder::Status fix(int i, double value) { // x_i = value
+            return add_constraint(variables::X(i) - value);
+        }
 
         void add_to_energy(const LinExpr &e) { // a row of A x - b
             make_basis();
@@ -141,52 +144,82 @@ namespace cgls {
             }
         }
 
-        // Minimizes ||A x - b||^2 over the free variables y, starting from their value in X, then computes x = K y + x0.
+        // Minimize ||A x - b||^2 over the free variables y, starting from their value in X, then compute x = K y + x0.
         // The free variables that no energy term depends on keep their value; the others are the unknowns of the normal equations,
-        // solved by Jacobi-preconditioned CG. As in least_squares(), opt.tol and the returned residual refer to the normal equations.
-        CGResult solve(const CGOptions &opt = {}) {
-            make_basis();
-            const int n = static_cast<int>(X.size());
-            std::vector<double> y; // the free variables, in the order of the columns of K
-            for (int i = 0; i < n; ++i)
-                if (!nullspace.leading[i]) y.push_back(X[i]);
-
-            // The unknowns are the free variables that some energy term depends on: an empty row of AtA would make Jacobi break down.
-            // Unknown u is column var[u] of K, and column k is unknown[k].
-            std::vector<int> var, unknown(AtA.size(), -1);
-            for (int k = 0; k < static_cast<int>(AtA.size()); ++k)
-                if (!AtA[k].empty()) {
-                    unknown[k] = static_cast<int>(var.size());
-                    var.push_back(k);
-                }
-            const int m = static_cast<int>(var.size());
-
-            // the normal equations over the unknowns: their rows of AtA, copied into a CRS (still sorted, as unknown[] is increasing)
-            CRSMatrix N;
-            N.nrows = N.ncols = m;
-            N.offset.assign(m + 1, 0);
-            for (int u = 0; u < m; ++u)
-                N.offset[u + 1] = N.offset[u] + static_cast<int>(AtA[var[u]].size());
-            N.col.reserve(N.offset[m]);
-            N.val.reserve(N.offset[m]);
-            std::vector<double> rhs(m), sol(m); // the right-hand side, and the solution, starting from y
-            for (int u = 0; u < m; ++u) {
-                for (const auto [l, v] : AtA[var[u]]) {
-                    N.col.push_back(unknown[l]); // AtA is symmetric: a column of a nonempty row is a nonempty row too
-                    N.val.push_back(v);
-                }
-                rhs[u] = Atb[var[u]];
-                sol[u] = y[var[u]];
-            }
-
-            const CGResult res = cg(N, rhs, sol, opt);
-            for (int u = 0; u < m; ++u) y[var[u]] = sol[u];
-            basis.K.mult(y, X);
-            for (int i = 0; i < n; ++i) X[i] += basis.x0[i];
+        // solved by cg_jacobi() or cg_ic0() (see cg.h), e.g. solve_ic0({.blocks = 8, .reorder = true}) for large systems.
+        // As in least_squares(), the tolerance and the returned residual refer to the normal equations.
+        CGResult solve_jacobi(const CGOptions &opt = {}) {
+            NormalEquations ne = normal_equations();
+            const CGResult res = cg_jacobi(ne.N, ne.rhs, ne.sol, opt);
+            set_solution(ne);
             return res;
         }
 
+        CGResult solve_ic0(const IC0Options &opt = {}) {
+            NormalEquations ne = normal_equations();
+            const CGResult res = cg_ic0(ne.N, ne.rhs, ne.sol, opt);
+            set_solution(ne);
+            return res;
+        }
+
+        // for those who would rather not choose a preconditioner: Jacobi, with the default options
+        CGResult solve() { return solve_jacobi(); }
+
     private:
+        // N sol = rhs over the unknowns: the free variables that some energy term depends on (an empty row of AtA would make Jacobi or IC(0) break down).
+        // Unknown u is column var[u] of K. y holds every free variable, in the order of the columns of K.
+        struct NormalEquations {
+            CRSMatrix N;
+            std::vector<double> rhs, sol; // sol: the solution, starting from the values in X
+            std::vector<int> var;
+            std::vector<double> y;
+        };
+
+        NormalEquations normal_equations() {
+            make_basis();
+            NormalEquations ne;
+            const int n = static_cast<int>(X.size());
+            for (int i = 0; i < n; ++i)
+                if (!nullspace.leading[i])
+                    ne.y.push_back(X[i]);
+
+            std::vector<int> unknown(AtA.size(), -1); // column k of K is unknown[k], -1 if no term depends on it
+            for (int k = 0; k < static_cast<int>(AtA.size()); ++k)
+                if (!AtA[k].empty()) {
+                    unknown[k] = static_cast<int>(ne.var.size());
+                    ne.var.push_back(k);
+                }
+            const int m = static_cast<int>(ne.var.size());
+
+            // their rows of AtA, copied into a CRS (still sorted, as unknown[] is increasing)
+            CRSMatrix &N = ne.N;
+            N.nrows = N.ncols = m;
+            N.offset.assign(m + 1, 0);
+            for (int u = 0; u < m; ++u)
+                N.offset[u + 1] = N.offset[u] + static_cast<int>(AtA[ne.var[u]].size());
+            N.col.reserve(N.offset[m]);
+            N.val.reserve(N.offset[m]);
+            ne.rhs.resize(m);
+            ne.sol.resize(m);
+            for (int u = 0; u < m; ++u) {
+                for (const auto [l, v] : AtA[ne.var[u]]) {
+                    N.col.push_back(unknown[l]); // AtA is symmetric: a column of a nonempty row is a nonempty row too
+                    N.val.push_back(v);
+                }
+                ne.rhs[u] = Atb[ne.var[u]];
+                ne.sol[u] = ne.y[ne.var[u]];
+            }
+            return ne;
+        }
+
+        void set_solution(NormalEquations &ne) { // x = K y + x0, y taking the solved unknowns
+            for (int u = 0; u < static_cast<int>(ne.var.size()); ++u)
+                ne.y[ne.var[u]] = ne.sol[u];
+            basis.K.mult(ne.y, X);
+            for (int i = 0; i < static_cast<int>(X.size()); ++i)
+                X[i] += basis.x0[i];
+        }
+
         void make_basis() { // once the constraints are final: x = K y + x0, and the normal equations over y
             if (!basis.x0.empty()) return;
             basis = nullspace.basis();

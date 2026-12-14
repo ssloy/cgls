@@ -186,18 +186,15 @@ TEST_CASE("Permuted vectors follow the permuted matrix: P A P^T (P x) = P (A x)"
     CHECK(diff < 1e-12); // same products, summed in another order
 }
 
-TEST_CASE("Solving in the RCM ordering with block IC0 solves the original system", "[reorder][vector]") {
+TEST_CASE("cg_ic0 in the RCM ordering solves the original system, initial guess included", "[reorder][vector]") {
     const int nx = 40, ny = 30, n = nx * ny;
     const CRSMatrix A = grid_laplacian(nx, ny, shuffled_identity(n, 5)); // a badly numbered mesh
     std::vector<double> b(n);
     for (int i = 0; i < n; ++i) b[i] = 1. + 0.5 * std::sin(0.1 * i);
+    const IC0Options opt{.blocks = 4, .reorder = true}; // spelled out: the test does not depend on the defaults
 
-    const std::vector<int> p = rcm_ordering(A);
-    const CRSMatrix B = permute(A, p);
-    std::vector<double> y;
-    const CGResult res = cg(B, permute(b, p), y, IC0(B, 4));
-    REQUIRE(res.converged());
-    const std::vector<double> x = unpermute(y, p);
+    std::vector<double> x; // cg_ic0 permutes A, b and x into the RCM ordering, solves there, and permutes x back
+    REQUIRE(cg_ic0(A, b, x, opt).converged());
 
     std::vector<double> Ax; // the residual of the original system
     A.mult(x, Ax);
@@ -206,8 +203,16 @@ TEST_CASE("Solving in the RCM ordering with block IC0 solves the original system
     CHECK(std::sqrt(r2) <= 1e-9 * norm(b));
 
     std::vector<double> x_direct; // same solution as solving A x = b directly
-    REQUIRE(cg(A, b, x_direct).converged());
+    REQUIRE(cg_jacobi(A, b, x_direct).converged());
     double diff = 0.;
     for (int i = 0; i < n; ++i) diff = std::max(diff, std::abs(x[i] - x_direct[i]));
     CHECK(diff < 1e-8 * norm(x_direct));
+
+    // the initial guess goes through the permutation too: started from the exact solution, there is nothing left to do
+    std::vector<double> x_exact(n), b_exact;
+    for (int i = 0; i < n; ++i) x_exact[i] = std::cos(0.2 * i);
+    A.mult(x_exact, b_exact);
+    x = x_exact;
+    CHECK(cg_ic0(A, b_exact, x, opt).iterations == 0);
+    CHECK(x == x_exact);
 }

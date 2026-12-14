@@ -2,6 +2,7 @@
 
 #include "sparse.h"
 #include "precond.h"
+#include "reorder.h"
 
 #include <cassert>
 #include <cmath>
@@ -136,8 +137,27 @@ namespace cgls {
     }
 
     // Solve A x = b with the Jacobi preconditioner M = diag(A).
-    inline CGResult cg(const CRSMatrix &A, const std::vector<double> &b, std::vector<double> &x, const CGOptions &opt = {}) {
+    inline CGResult cg_jacobi(const CRSMatrix &A, const std::vector<double> &b, std::vector<double> &x, const CGOptions &opt = {}) {
         return cg(A, b, x, Jacobi(A), opt);
+    }
+
+    struct IC0Options {
+        CGOptions cg = {};
+        int blocks = 8;
+        bool reorder = true;
+    };
+
+    // Solve A x = b with IC(0) by blocks, built from A, in the RCM ordering if opt.reorder.
+    inline CGResult cg_ic0(const CRSMatrix &A, const std::vector<double> &b, std::vector<double> &x, const IC0Options &opt = {}) {
+        if (!opt.reorder)
+            return cg(A, b, x, IC0(A, opt.blocks), opt.cg);
+        // since P^T P = I, A x = b is (P A P^T)(P x) = P b: solve that one, then x = P^T (P x)
+        const std::vector<int> perm = rcm_ordering(A);            // perm[new] = old
+        const CRSMatrix B = permute(A, perm);                     // B = P A P^T
+        std::vector<double> y = x.empty() ? x : permute(x, perm); // keep the initial guess, if any
+        const CGResult res = cg(B, permute(b, perm), y, IC0(B, opt.blocks), opt.cg);
+        x = unpermute(y, perm);
+        return res;
     }
 
 } // namespace cgls

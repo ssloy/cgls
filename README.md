@@ -8,20 +8,20 @@ It comes with a Jacobi and an incomplete Cholesky (IC(0)) preconditioner, as wel
 
 ## Choosing a preconditioner
 
-| Preconditioner | When |
-|---|---|
-| `Jacobi(A)` (the default) | small systems, or when the setup must be minimal: nearly free to build, multithreaded |
-| `IC0(A)` | far fewer iterations than Jacobi, but its triangular solves are sequential |
-| `IC0(B, 8)` on the RCM-ordered `B` | large systems: IC(0) quality, multithreaded |
+| Preconditioner | Call | When |
+|---|---|---|
+| Jacobi | `cg_jacobi(A, b, x)` | small systems, or when the setup must be minimal: nearly free to build, multithreaded |
+| IC(0) | `cg_ic0(A, b, x, {.blocks = 1, .reorder = false})` | far fewer iterations than Jacobi, but its triangular solves are sequential |
+| IC(0) by blocks, RCM ordering | `cg_ic0(A, b, x)` (the defaults: 8 blocks, RCM) | large systems: IC(0) quality, multithreaded |
+| your own `M` | `cg(A, b, x, M)` | anything else, or to reuse a preconditioner over many solves |
 
-If you fancy that, you can add your own preconditioner. Any type with a `void apply(const std::vector<double> &r, std::vector<double> &z) const` computing `z = M^{-1} r` for a symmetric positive definite `M` can be passed to `cg()` (the `Preconditioner` concept).
+`cg_jacobi()` and `cg_ic0()` build their preconditioner from `A`; `cg()` takes one you built. If you fancy that, you can write your own: any type with a `void apply(const std::vector<double> &r, std::vector<double> &z) const` computing `z = M^{-1} r` for a symmetric positive definite `M` can be passed to `cg()` (the `Preconditioner` concept).
 
 ## Typical workflows
 
 ### 1. Solve a symmetric positive definite system
 
-Build the matrix from `(row, column, value)` triplets, in any order (duplicates are summed), then call `cg()`.
-Without a preconditioner argument, `cg()` uses Jacobi.
+Build the matrix from `(row, column, value)` triplets, in any order (duplicates are summed), then call `cg_jacobi()`.
 
 ```cpp
 #include "cgls/cg.h"
@@ -40,7 +40,7 @@ int main() {
     const std::vector<double> b(n, 1.);
 
     std::vector<double> x;        // empty: start from zero; or pass an initial guess of size n
-    const cgls::CGResult res = cgls::cg(A, b, x, {.tol = 1e-8});
+    const cgls::CGResult res = cgls::cg_jacobi(A, b, x, {.tol = 1e-8});
     std::printf("%s after %d iterations, ||b - A x|| / ||b|| = %.1e\n",
                 res.converged() ? "converged" : "not converged", res.iterations, res.residual);
 }
@@ -76,25 +76,33 @@ int main() {
 ### 3. Large systems: reorder, then IC(0) by blocks
 
 For large systems (say from 10 000 unknowns on), the fastest setup is to renumber the unknowns with reverse Cuthill-McKee,
-then precondition with IC(0) split into a few blocks, which are factored and applied in parallel:
+then precondition with IC(0) split into a few blocks, which are factored and applied in parallel. `cg_ic0()` does all of it,
+and that is its default (`blocks = 8`, `reorder = true`); the options below only spell it out:
 
 ```cpp
 #include "cgls/cg.h"
-#include "cgls/reorder.h"
-#include "cgls/precond.h"
 #include <vector>
 
-// Solves A x = b in the RCM ordering, with IC(0) on 8 blocks, and returns x in the original ordering.
+// Solves A x = b in the RCM ordering, with IC(0) on 8 blocks; x comes back in the original ordering.
 cgls::CGResult solve_large(const cgls::CRSMatrix &A, const std::vector<double> &b, std::vector<double> &x) {
-    const std::vector<int> perm = cgls::rcm_ordering(A); // perm[new] = old
-    const cgls::CRSMatrix B = cgls::permute(A, perm);    // B = P A P^T
-    const cgls::IC0 M(B, 8);                             // 8 blocks: up to 8 threads
-
-    std::vector<double> y = x.empty() ? x : cgls::permute(x, perm); // keep the initial guess, if any
-    const cgls::CGResult res = cgls::cg(B, cgls::permute(b, perm), y, M);
-    x = cgls::unpermute(y, perm);
-    return res;
+    return cgls::cg_ic0(A, b, x, { .cg = { .tol = 1e-8 }, .blocks = 8, .reorder = true });
 }
+```
+
+Each function takes only the options it uses: `CGOptions` (`tol`, `max_iter`) for `cg()` and `cg_jacobi()`, `IC0Options`
+(`.cg`, `blocks = 8`, `reorder = true`) for `cg_ic0()`. So there is no `blocks` for Jacobi, and an `IC0Options` cannot come with a
+preconditioner of your own. `LeastSquares` has the same pair, `solve_jacobi()` and `solve_ic0()`,
+plus a plain `solve()` (Jacobi with the default options) for when the preconditioner does not matter.
+
+What `cg_ic0()` does, step by step (write it out yourself to reuse the ordering or the preconditioner over many solves, see 4.):
+
+```cpp
+const std::vector<int> perm = cgls::rcm_ordering(A);            // perm[new] = old
+const cgls::CRSMatrix B = cgls::permute(A, perm);               // B = P A P^T
+const cgls::IC0 M(B, 8);                                        // 8 blocks: up to 8 threads
+std::vector<double> y = x.empty() ? x : cgls::permute(x, perm); // keep the initial guess, if any
+const cgls::CGResult res = cgls::cg(B, cgls::permute(b, perm), y, M);
+x = cgls::unpermute(y, perm);
 ```
 
 Why this works: since `P^T P = I`, `A x = b` is equivalent to `(P A P^T)(P x) = P b`.
@@ -113,7 +121,7 @@ ordering once, then refill the values for each solve.
 
 ### 5. Checking the result
 
-`cg()` and `least_squares()` return a `CGResult`:
+`cg()`, `cg_jacobi()`, `cg_ic0()` and `least_squares()` return a `CGResult`:
 - `iterations`: the number of CG iterations;
 - `residual`: the true relative residual `||b - A x|| / ||b||` of the returned `x`, recomputed at the end;
 - `status` (and `converged()`):

@@ -207,7 +207,7 @@ TEST_CASE("LeastSquares: fixed variables and independent terms", "[least_squares
     ls.fix(0, 17.);
     ls.add_to_energy(X(1) - 7.);
     ls.add_to_energy(X(2) - 3.);
-    CHECK(ls.solve().converged());
+    CHECK(ls.solve_jacobi().converged());
     CHECK(ls.X[0] == 17.);
     CHECK_THAT(ls.X[1], WithinAbs(7., 1e-9));
     CHECK_THAT(ls.X[2], WithinAbs(3., 1e-9));
@@ -224,7 +224,7 @@ TEST_CASE("LeastSquares: constraints, then energy terms", "[least_squares]") {
     ls.add_to_energy(X(0) - X(1) + 3 * X(2) + X(3) - 6);
     ls.add_to_energy(X(0) + X(1) + X(2) + 3 * X(3) - 3);
     ls.add_to_energy(X(0) + X(1) + X(2) - X(3) - 1);
-    CHECK(ls.solve().converged());
+    CHECK(ls.solve_jacobi().converged());
     const std::vector<double> expected{.5, -.5, 1.5, .5};
     for (int i = 0; i < 4; ++i) CHECK_THAT(ls.X[i], WithinAbs(expected[i], 1e-9));
 }
@@ -243,7 +243,7 @@ TEST_CASE("LeastSquares: A^T A does not grow with the number of terms", "[least_
         CHECK(row.size() == 3);
         CHECK(std::ranges::is_sorted(row, {}, &CRSMatrix::Entry::col));
     }
-    CHECK(ls.solve().converged());
+    CHECK(ls.solve_jacobi().converged());
     CHECK_THAT(ls.X[0], WithinAbs(.3, 1e-9));
     CHECK_THAT(ls.X[1], WithinAbs(-.2, 1e-9));
     CHECK_THAT(ls.X[2], WithinAbs(.5, 1e-9));
@@ -258,7 +258,7 @@ TEST_CASE("LeastSquares: a variable that neither the energy nor the constraints 
     ls.add_to_energy(X(1) - X(0) - 1);
     REQUIRE(ls.AtA.size() == 3); // the free variables: x_0, x_2, and whichever of x_1 and x_3 is not leading
     CHECK(std::ranges::count_if(ls.AtA, [](const auto &row) { return row.empty(); }) == 1); // x_2 is in no term
-    CHECK(ls.solve().converged());
+    CHECK(ls.solve_jacobi().converged());
     CHECK_THAT(ls.X[0], WithinAbs(1., 1e-9));
     CHECK_THAT(ls.X[1], WithinAbs(2., 1e-9));
     CHECK(ls.X[2] == 5.);
@@ -271,7 +271,7 @@ TEST_CASE("LeastSquares: a variable outside the energy keeps its value even when
     LeastSquares ls(3);
     ls.X = {1., 2., 5.};
     ls.add_to_energy(X(0) - X(1));
-    CHECK(ls.solve().converged());
+    CHECK(ls.solve_jacobi().converged());
     CHECK(ls.X[0] == ls.X[1]);
     CHECK(ls.X[2] == 5.);
 }
@@ -284,12 +284,12 @@ TEST_CASE("LeastSquares: an energy that does not determine every unknown", "[lea
     LeastSquares ls(n);
     for (int i = 0; i < n; ++i) ls.X[i] = std::sin(i);
     for (int i = 0; i + 1 < n; ++i) ls.add_to_energy(X(i + 1) - X(i) - 1);
-    const CGResult res = ls.solve();
+    const CGResult res = ls.solve_jacobi();
     CHECK(res.converged());
     for (int i = 0; i + 1 < n; ++i) CHECK_THAT(ls.X[i + 1] - ls.X[i], WithinAbs(1., 1e-8));
 }
 
-TEST_CASE("LeastSquares: terms added after solve() count in the next solve()", "[least_squares]") {
+TEST_CASE("LeastSquares: terms added after a solve count in the next solve", "[least_squares]") {
     // A^T A and A^T b are kept: fitting a line in two batches gives the fit of all the points at once
     using namespace cgls::variables;
     auto term = [](int k) {
@@ -299,17 +299,17 @@ TEST_CASE("LeastSquares: terms added after solve() count in the next solve()", "
     LeastSquares once(2), twice(2);
     for (int k = 0; k < 50; ++k) once.add_to_energy(term(k));
     for (int k = 0; k < 25; ++k) twice.add_to_energy(term(k));
-    CHECK(twice.solve().converged());
+    CHECK(twice.solve_jacobi().converged());
     for (int k = 25; k < 50; ++k) twice.add_to_energy(term(k));
-    CHECK(once.solve().converged());
-    CHECK(twice.solve().converged());
+    CHECK(once.solve_jacobi().converged());
+    CHECK(twice.solve_jacobi().converged());
     CHECK_THAT(twice.X[0], WithinAbs(once.X[0], 1e-9));
     CHECK_THAT(twice.X[1], WithinAbs(once.X[1], 1e-9));
 }
 
 TEST_CASE("LeastSquares: the constraints hold and the energy is minimal", "[least_squares]") {
     // At the minimum, the gradient of the energy is orthogonal to the solutions x = K y + x0 of the constraints:
-    // K^T g = 0, where g = sum_k e_k(x) grad e_k. Relative to its value at x0, K^T g is the residual that solve() reports.
+    // K^T g = 0, where g = sum_k e_k(x) grad e_k. Relative to its value at x0, K^T g is the residual that solve_jacobi() reports.
     std::mt19937 gen(1);
     const int n = 200;
     std::uniform_int_distribution<int> var(0, n - 1), len(1, 4), coef(-2, 2);
@@ -335,7 +335,7 @@ TEST_CASE("LeastSquares: the constraints hold and the energy is minimal", "[leas
         energy.push_back(random_expr(false));
         ls.add_to_energy(energy.back());
     }
-    const CGResult res = ls.solve();
+    const CGResult res = ls.solve_jacobi();
     CHECK(res.converged());
 
     for (const LinExpr &c : constraints) {

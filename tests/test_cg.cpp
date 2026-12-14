@@ -57,7 +57,7 @@ TEST_CASE("CG solves a 1D Laplacian with a known solution", "[cg]") {
     A.mult(x_exact, b);
 
     std::vector<double> x;
-    const auto res = cgls::cg(A, b, x, {.tol = 1e-12});
+    const auto res = cgls::cg_jacobi(A, b, x, {.tol = 1e-12});
     CHECK(res.converged());
     CHECK(res.iterations > 0);
     CHECK(res.iterations <= 2 * n);
@@ -72,7 +72,7 @@ TEST_CASE("CG on a large 2D Laplacian (multithreaded)", "[cg]") {
     const CRSMatrix A = laplacian_2d(m);
     std::vector<double> b(A.nrows, 1.);
     std::vector<double> x;
-    const auto res = cgls::cg(A, b, x, {.tol = 1e-8});
+    const auto res = cgls::cg_jacobi(A, b, x, {.tol = 1e-8});
     CHECK(res.converged());
     CHECK(res.residual <= 1e-8);
     CHECK(rel_residual(A, b, x) <= 1e-8);
@@ -82,7 +82,7 @@ TEST_CASE("Jacobi preconditioning solves a diagonal system in one iteration", "[
     const CRSMatrix A(4, 4, {{0, 0, 1e-6}, {1, 1, 1.}, {2, 2, 1e3}, {3, 3, 1e8}});
     const std::vector<double> b{1., 2., 3., 4.};
     std::vector<double> x;
-    const auto res = cgls::cg(A, b, x);
+    const auto res = cgls::cg_jacobi(A, b, x);
     CHECK(res.converged());
     CHECK(res.iterations == 1);
     CHECK_THAT(x[0], WithinAbs(1e6, 1e-4));
@@ -106,7 +106,7 @@ TEST_CASE("Jacobi preconditioning copes with badly scaled rows", "[cg]") {
     for (int i = 0; i < n; ++i)
         b[i] = s[i];
     std::vector<double> x;
-    const auto res = cgls::cg(A, b, x, {.tol = 1e-10});
+    const auto res = cgls::cg_jacobi(A, b, x, {.tol = 1e-10});
     CHECK(res.converged());
     CHECK(res.iterations <= 2 * n);
     CHECK(rel_residual(A, b, x) <= 1e-10);
@@ -115,7 +115,7 @@ TEST_CASE("Jacobi preconditioning copes with badly scaled rows", "[cg]") {
 TEST_CASE("Zero right-hand side gives x = 0 without iterating", "[cg]") {
     const CRSMatrix A = laplacian_1d(10);
     std::vector<double> x(10, 3.); // non-zero initial guess is discarded
-    const auto res = cgls::cg(A, std::vector<double>(10, 0.), x);
+    const auto res = cgls::cg_jacobi(A, std::vector<double>(10, 0.), x);
     CHECK(res.converged());
     CHECK(res.iterations == 0);
     CHECK(res.residual == 0.);
@@ -128,26 +128,17 @@ TEST_CASE("Starting from the exact solution takes no iteration", "[cg]") {
     std::vector<double> b;
     A.mult(x, b);
     const std::vector<double> x0 = x;
-    const auto res = cgls::cg(A, b, x);
+    const auto res = cgls::cg_jacobi(A, b, x);
     CHECK(res.converged());
     CHECK(res.iterations == 0);
     CHECK(x == x0);
-}
-
-TEST_CASE("An empty initial guess starts from zero", "[cg]") {
-    const CRSMatrix A = laplacian_1d(20);
-    const std::vector<double> b(20, 1.);
-    std::vector<double> x;
-    const auto res = cgls::cg(A, b, x);
-    CHECK(res.converged());
-    CHECK(x.size() == 20);
 }
 
 TEST_CASE("Iteration cap is honoured and reported", "[cg]") {
     const CRSMatrix A = laplacian_1d(200);
     const std::vector<double> b(200, 1.);
     std::vector<double> x;
-    const auto res = cgls::cg(A, b, x, {.tol = 1e-12, .max_iter = 3});
+    const auto res = cgls::cg_jacobi(A, b, x, {.tol = 1e-12, .max_iter = 3});
     CHECK(res.status == CGStatus::max_iterations);
     CHECK_FALSE(res.converged());
     CHECK(res.iterations == 3);
@@ -164,7 +155,7 @@ TEST_CASE("Tolerance below the attainable accuracy is reported as stagnation", "
     for (int i = 0; i < n; ++i)
         b[i] = std::sin(0.37 * i * i + 1.);
     std::vector<double> x;
-    const auto res = cgls::cg(A, b, x, {.tol = 1e-14});
+    const auto res = cgls::cg_jacobi(A, b, x, {.tol = 1e-14});
     CHECK(res.status == CGStatus::stagnated);
     CHECK_FALSE(res.converged());
     CHECK(res.iterations < 2 * n); // stopped on the recursive residual, not on max_iter
@@ -177,7 +168,7 @@ TEST_CASE("Indefinite matrix is reported as a breakdown", "[cg]") {
     // [1 2; 2 1] has eigenvalues 3 and -1; with b = (1, -1), p^T A p = -2 at the first step.
     const CRSMatrix A(2, 2, {{0, 0, 1.}, {0, 1, 2.}, {1, 0, 2.}, {1, 1, 1.}});
     std::vector<double> x;
-    const auto res = cgls::cg(A, {1., -1.}, x);
+    const auto res = cgls::cg_jacobi(A, {1., -1.}, x);
     CHECK(res.status == CGStatus::breakdown);
     CHECK(res.iterations == 0);
     CHECK(std::isfinite(res.residual));
@@ -189,9 +180,9 @@ TEST_CASE("Non-positive or missing diagonal is reported as a breakdown", "[cg]")
     const CRSMatrix missing(2, 2, {{0, 0, 1.}, {0, 1, 0.5}, {1, 0, 0.5}});
     const CRSMatrix negative(2, 2, {{0, 0, 1.}, {1, 1, -1.}});
     std::vector<double> x;
-    CHECK(cgls::cg(missing, {1., 1.}, x).status == CGStatus::breakdown);
+    CHECK(cgls::cg_jacobi(missing, {1., 1.}, x).status == CGStatus::breakdown);
     x.clear();
-    const auto res = cgls::cg(negative, {1., 1.}, x);
+    const auto res = cgls::cg_jacobi(negative, {1., 1.}, x);
     CHECK(res.status == CGStatus::breakdown);
     CHECK(res.residual == 1.); // x stayed at zero
 }
@@ -199,7 +190,7 @@ TEST_CASE("Non-positive or missing diagonal is reported as a breakdown", "[cg]")
 TEST_CASE("Empty system is trivially solved", "[cg]") {
     const CRSMatrix A;
     std::vector<double> x;
-    const auto res = cgls::cg(A, {}, x);
+    const auto res = cgls::cg_jacobi(A, {}, x);
     CHECK(res.converged());
     CHECK(x.empty());
 }
@@ -239,21 +230,6 @@ struct NoApply {};
 static_assert(cgls::Preconditioner<cgls::Jacobi>);
 static_assert(cgls::Preconditioner<Identity>);
 static_assert(!cgls::Preconditioner<NoApply>);
-
-TEST_CASE("Default preconditioner is Jacobi", "[cg][precond]") {
-    const CRSMatrix A = laplacian_1d(300);
-    std::vector<double> b(300);
-    for (int i = 0; i < 300; ++i)
-        b[i] = std::cos(0.05 * i);
-    std::vector<double> x1, x2;
-    const auto r1 = cgls::cg(A, b, x1);
-    const auto r2 = cgls::cg(A, b, x2, cgls::Jacobi(A));
-    CHECK(r1.converged());
-    CHECK(r1.iterations == r2.iterations);
-    // not bitwise: with dynamic scheduling, the parallel reductions add their partial sums in a different order on each run
-    for (int i = 0; i < 300; ++i)
-        CHECK_THAT(x1[i], WithinAbs(x2[i], 1e-9));
-}
 
 TEST_CASE("Identity preconditioner gives plain CG", "[cg][precond]") {
     // On a diagonal matrix with 4 distinct eigenvalues plain CG needs 4 iterations, Jacobi only 1.
