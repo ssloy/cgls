@@ -2,6 +2,7 @@
 #include "helpers.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <algorithm>
@@ -238,8 +239,9 @@ TEST_CASE("LeastSquares: A^T A does not grow with the number of terms", "[least_
         const double x = uniform(gen), y = uniform(gen), z = .3 * x * x - .2 * x * y + .5 * y * y;
         ls.add_to_energy(x * x * X(0) + x * y * X(1) + y * y * X(2) - z);
     }
-    REQUIRE(ls.AtA.size() == 3);
-    for (const auto &row : ls.AtA) {
+    const auto &AtA = ls.normal_equations().AtA; // with the terms that still wait
+    REQUIRE(AtA.size() == 3);
+    for (const auto &row : AtA) {
         CHECK(row.size() == 3);
         CHECK(std::ranges::is_sorted(row, {}, &CRSMatrix::Entry::col));
     }
@@ -256,8 +258,9 @@ TEST_CASE("LeastSquares: a variable that neither the energy nor the constraints 
     REQUIRE(ls.add_constraint(X(3) - X(1) - 1) == NullSpaceBuilder::Status::success);
     ls.add_to_energy(X(0) - 1);
     ls.add_to_energy(X(1) - X(0) - 1);
-    REQUIRE(ls.AtA.size() == 3); // the free variables: x_0, x_2, and whichever of x_1 and x_3 is not leading
-    CHECK(std::ranges::count_if(ls.AtA, [](const auto &row) { return row.empty(); }) == 1); // x_2 is in no term
+    const auto &AtA = ls.normal_equations().AtA;
+    REQUIRE(AtA.size() == 3); // the free variables: x_0, x_2, and whichever of x_1 and x_3 is not leading
+    CHECK(std::ranges::count_if(AtA, [](const auto &row) { return row.empty(); }) == 1); // x_2 is in no term
     CHECK(ls.solve_jacobi().converged());
     CHECK_THAT(ls.X[0], WithinAbs(1., 1e-9));
     CHECK_THAT(ls.X[1], WithinAbs(2., 1e-9));
@@ -353,4 +356,33 @@ TEST_CASE("LeastSquares: the constraints hold and the energy is minimal", "[leas
         return norm(Ktg);
     };
     CHECK_THAT(projected_gradient(ls.X) / projected_gradient(basis.x0), WithinAbs(res.residual, 1e-12));
+}
+
+TEST_CASE("LeastSquares: rows of A^T A built from many terms, in batches, equal the dense A^T A", "[least_squares]") {
+    // long rows, each touched by many terms, assembled by gram() in batches: the result must not depend on it
+    using namespace cgls::variables;
+    std::mt19937 gen(3);
+    const int n = 60;
+    std::uniform_int_distribution<int> var(0, n - 1), len(1, 6);
+    std::uniform_real_distribution<double> uniform(-1., 1.);
+    LeastSquares ls(n);
+    ls.batch = GENERATE(std::size_t(0), std::size_t(1), std::size_t(100), LeastSquares(0).batch); // a few hundred additions, ..., one
+    std::vector<std::vector<double>> dense(n, std::vector<double>(n, 0.));
+    for (int t = 0; t < 3000; ++t) {
+        std::vector<LinExpr::Term> terms(len(gen));
+        for (LinExpr::Term &term : terms) term = {var(gen), uniform(gen)};
+        const LinExpr e(terms, uniform(gen)); // repeated variables summed
+        for (const auto [i, a] : e.terms)
+            for (const auto [j, b] : e.terms) dense[i][j] += a * b;
+        ls.add_to_energy(e);
+    }
+    const auto &AtA = ls.normal_equations().AtA; // no constraint: K is the identity, the columns of A^T A are the variables
+    REQUIRE(static_cast<int>(AtA.size()) == n);
+    for (int i = 0; i < n; ++i) {
+        CHECK(std::ranges::is_sorted(AtA[i], {}, &CRSMatrix::Entry::col));
+        CHECK(std::ranges::adjacent_find(AtA[i], {}, &CRSMatrix::Entry::col) == AtA[i].end()); // each column once
+        std::vector<double> row(n, 0.);
+        for (const auto [j, v] : AtA[i]) row[j] = v;
+        for (int j = 0; j < n; ++j) CHECK_THAT(row[j], WithinAbs(dense[i][j], 1e-9));
+    }
 }

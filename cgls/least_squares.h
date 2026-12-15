@@ -93,24 +93,27 @@ namespace cgls {
     //
     // The constraints come first: the NullSpaceBuilder solves them, x = K y + x0 for any values y of the free variables.
     // The problem becomes min ||A K y - (b - A x0)||^2: each energy term, rewritten over y, is added at once to its normal equations.
-    // Neither A nor A K is stored, so the memory does not grow with the number of terms: fitting a few parameters to many points only takes a small normal matrix.
+    // Neither A nor A K is kept: the rows of A K wait in a batch of at most max(batch, nnz(A^T A)) entries, so the memory does not grow
+    // with the number of terms: fitting a few parameters to many points only takes a small normal matrix (and a batch).
     //
     // How it is built:
     //  * The constraints are eliminated (x = K y + x0), neither penalized nor handled by Lagrange multipliers: they hold exactly,
     //    and the normal equations over y have a symmetric positive semidefinite matrix and are consistent, which cg can solve.
-    //  * A^T A is a list of rows, each sorted by column. A term over t free variables touches t rows, and one pass along each row
-    //    merges its t products in: no search per product. Its memory is set by which variables share a term, not by how many terms there are.
+    //  * A^T A is a list of rows, each sorted by column. The terms, rewritten over y (rows of A K), wait until they have as many entries
+    //    as A^T A (and at least batch), then gram() adds their products to it, one pass per row with a dense accumulator (see assemble()).
+    //    A solve adds what is left. Its memory is set by which variables share a term, not by how many terms there are.
     //  * solve_jacobi() and solve_ic0() leave out the free variables that no term depends on (they keep their value in X), copy the
     //    other rows into a CRS and call cg_jacobi() or cg_ic0(): choosing a numbering, the threads or the preconditioner is the solver's job.
     //  * A^T A and A^T b are kept: more energy terms can follow a solve, and the next solve starts from the last solution.
     struct LeastSquares {
         std::vector<double> X;         // the variables: the initial guess before a solve, the solution after
         NullSpaceBuilder nullspace;    // the constraints
-        NullSpaceBuilder::Basis basis; // x = K y + x0, built by the first energy term (or a solve): the constraints are final then
+        NullSpaceBuilder::Basis basis; // x = K y + x0, built by make_basis() or the first energy term: the constraints are final then
 
-        // the normal equations (A K)^T A K y = (A K)^T (b - A x0), one row per free variable, i.e. per column of K
-        std::vector<std::vector<CRSMatrix::Entry>> AtA; // row k, sorted by column
-        std::vector<double> Atb;
+        // The energy terms wait until they have max(batch, nnz(A^T A)) entries, then are added to A^T A at once. Each addition costs
+        // about nnz(A^T A), so waiting for that many entries keeps it in proportion; batch only matters while A^T A is small:
+        // smaller saves memory (12 bytes per entry, 4 per term), larger saves additions. Any value gives the same A^T A (up to rounding).
+        std::size_t batch = std::size_t(1) << 16;
 
         explicit LeastSquares(int nvars) : X(nvars, 0.), nullspace(nvars) {}
 
@@ -132,16 +135,38 @@ namespace cgls {
                 constant += a * basis.x0[i];
             }
             const LinExpr r(std::move(terms), constant); // the row of A K is r.terms, the entry of b - A x0 is -r.constant
-            for (const auto [k, ak] : r.terms) {
-                std::vector<CRSMatrix::Entry> &row = AtA[k]; // gets a_k a_l in column l for every (l, a_l) of r: both sorted by column, one pass merges them
-                auto it = row.begin();
-                for (const auto [l, al] : r.terms) {
-                    while (it != row.end() && it->col < l) ++it;
-                    if (it == row.end() || it->col != l) it = row.insert(it, {l, 0.});
-                    (it++)->val += ak * al;
-                }
+            for (const auto [k, ak] : r.terms)
                 Atb[k] -= ak * r.constant;
+            for (const auto [k, ak] : r.terms) { // the row of A K waits in AK, until there are as many entries waiting as A^T A has
+                AK.col.push_back(k);
+                AK.val.push_back(ak);
             }
+            AK.offset.push_back(static_cast<int>(AK.col.size()));
+            ++AK.nrows;
+            if (AK.col.size() >= std::max(batch, nnz_AtA))
+                assemble();
+        }
+
+        // Build the basis x = K y + x0 now rather than on the first energy term (to time it, or to read basis): the constraints are final then.
+        void make_basis() {
+            if (basis.x0.empty()) {
+                basis = nullspace.basis();
+                AtA.resize(basis.K.ncols);
+                Atb.assign(basis.K.ncols, 0.);
+            }
+        }
+
+        // The normal equations (A K)^T A K y = (A K)^T (b - A x0) of the energy terms so far, one row per free variable (column of K):
+        // AtA[k] is row k of the matrix, sorted by column, Atb[k] its right-hand side. Read only; valid until the next energy term.
+        struct NormalEquationsView {
+            const std::vector<std::vector<CRSMatrix::Entry>> &AtA;
+            const std::vector<double> &Atb;
+        };
+
+        NormalEquationsView normal_equations() {
+            make_basis();
+            assemble(); // the terms that still wait
+            return {AtA, Atb};
         }
 
         // Minimize ||A x - b||^2 over the free variables y, starting from their value in X, then compute x = K y + x0.
@@ -149,14 +174,14 @@ namespace cgls {
         // solved by cg_jacobi() or cg_ic0() (see cg.h), e.g. solve_ic0({.blocks = 8, .reorder = true}) for large systems.
         // As in least_squares(), the tolerance and the returned residual refer to the normal equations.
         CGResult solve_jacobi(const CGOptions &opt = {}) {
-            NormalEquations ne = normal_equations();
+            ReducedSystem ne = reduced_system();
             const CGResult res = cg_jacobi(ne.N, ne.rhs, ne.sol, opt);
             set_solution(ne);
             return res;
         }
 
         CGResult solve_ic0(const IC0Options &opt = {}) {
-            NormalEquations ne = normal_equations();
+            ReducedSystem ne = reduced_system();
             const CGResult res = cg_ic0(ne.N, ne.rhs, ne.sol, opt);
             set_solution(ne);
             return res;
@@ -168,16 +193,51 @@ namespace cgls {
     private:
         // N sol = rhs over the unknowns: the free variables that some energy term depends on (an empty row of AtA would make Jacobi or IC(0) break down).
         // Unknown u is column var[u] of K. y holds every free variable, in the order of the columns of K.
-        struct NormalEquations {
+        struct ReducedSystem {
             CRSMatrix N;
             std::vector<double> rhs, sol; // sol: the solution, starting from the values in X
             std::vector<int> var;
             std::vector<double> y;
         };
 
-        NormalEquations normal_equations() {
-            make_basis();
-            NormalEquations ne;
+        // The rows of A K wait in AK before assemble() adds their products to A^T A. Merging each term's products into the sorted rows
+        // one term at a time walks the whole row each time: with long rows of A K (e.g. when integer pivots leave long columns in K),
+        // that costs far more than the products themselves. gram() makes them once per row, with a dense accumulator, in parallel.
+        // AK waits until it has as many entries as A^T A (at least batch): the memory still does not grow with the number of terms.
+        CRSMatrix AK = {}; // the rows of A K that wait, over the columns of K
+        std::size_t nnz_AtA = 0; // the number of entries of A^T A, after the last assemble()
+
+        // the normal equations: row k of A^T A, sorted by column, and of A^T b, one per free variable, i.e. per column of K
+        std::vector<std::vector<CRSMatrix::Entry>> AtA;
+        std::vector<double> Atb;
+
+        // Add (A K)^T (A K) of the rows of A K that wait into A^T A.
+        void assemble() {
+            if (AK.nrows == 0) return;
+            AK.ncols = static_cast<int>(AtA.size());
+            const CRSMatrix G = gram(AK); // one pass per row of the product, with a dense accumulator (see gram)
+            AK = {};
+#pragma omp parallel for schedule(dynamic, 256)
+            for (int k = 0; k < G.nrows; ++k) { // row k of A^T A += row k of G: both sorted by column, one linear merge
+                if (G.offset[k] == G.offset[k + 1]) continue;
+                std::vector<CRSMatrix::Entry> &row = AtA[k], merged;
+                merged.reserve(row.size() + (G.offset[k + 1] - G.offset[k]));
+                auto it = row.begin();
+                for (const auto [l, v] : G.row(k)) {
+                    while (it != row.end() && it->col < l) merged.push_back(*it++);
+                    if (it != row.end() && it->col == l) merged.push_back({l, (it++)->val + v});
+                    else merged.push_back({l, v});
+                }
+                merged.insert(merged.end(), it, row.end());
+                row.swap(merged);
+            }
+            nnz_AtA = 0;
+            for (const auto &row : AtA) nnz_AtA += row.size();
+        }
+
+        ReducedSystem reduced_system() { // the normal equations of every term, over the unknowns
+            normal_equations();
+            ReducedSystem ne;
             const int n = static_cast<int>(X.size());
             for (int i = 0; i < n; ++i)
                 if (!nullspace.leading[i])
@@ -212,19 +272,12 @@ namespace cgls {
             return ne;
         }
 
-        void set_solution(NormalEquations &ne) { // x = K y + x0, y taking the solved unknowns
+        void set_solution(ReducedSystem &ne) { // x = K y + x0, y taking the solved unknowns
             for (int u = 0; u < static_cast<int>(ne.var.size()); ++u)
                 ne.y[ne.var[u]] = ne.sol[u];
             basis.K.mult(ne.y, X);
             for (int i = 0; i < static_cast<int>(X.size()); ++i)
                 X[i] += basis.x0[i];
-        }
-
-        void make_basis() { // once the constraints are final: x = K y + x0, and the normal equations over y
-            if (!basis.x0.empty()) return;
-            basis = nullspace.basis();
-            AtA.resize(basis.K.ncols);
-            Atb.assign(basis.K.ncols, 0.);
         }
     };
 
